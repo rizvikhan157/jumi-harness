@@ -1,0 +1,214 @@
+"""Fixed strict tool-call schema for Pocket Runtime.
+
+Every internal agent tool call goes through one validator: a call is a dict
+with only ``tool`` and ``arguments``.  Unknown tools, unknown arguments,
+missing fields, wrong types (a bool is not an int), out-of-range values and
+pattern/enum mismatches are rejected before any handler runs (fail-closed).
+The executor counts attempts, rejections and successful executions so tool
+correctness can be measured instead of assumed.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Callable
+
+
+@dataclass(frozen=True)
+class ArgSpec:
+    kind: str  # "string" | "integer" | "boolean"
+    required: bool = True
+    min_len: int | None = None
+    max_len: int | None = None
+    pattern: str | None = None
+    minimum: int | None = None
+    maximum: int | None = None
+    enum: tuple[str, ...] | None = None
+
+
+_ID = ArgSpec("string", min_len=1, max_len=64, pattern=r"^[0-9a-fA-F-]+$")
+_REL_PATH = ArgSpec("string", min_len=1, max_len=512)
+_QUERY = ArgSpec("string", min_len=1, max_len=128)
+_SHA = ArgSpec("string", required=False, min_len=1, max_len=40, pattern=r"^[0-9a-fA-F]{1,40}$")
+_REV = ArgSpec("string", required=False, min_len=1, max_len=64, pattern=r"^[A-Za-z0-9._/-]+$")
+_ACTION = ArgSpec("string", min_len=1, max_len=20, enum=("pause", "resume", "stop", "take_control"))
+
+TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
+    "pocket_list_files": {"workspace_id": _ID},
+    "pocket_read_file": {"workspace_id": _ID, "relative_path": _REL_PATH},
+    "pocket_search_files": {"workspace_id": _ID, "query": _QUERY},
+    "pocket_git_log": {
+        "workspace_id": _ID,
+        "limit": ArgSpec("integer", required=False, minimum=1, maximum=200),
+    },
+    "pocket_git_branches": {"workspace_id": _ID},
+    "pocket_git_status": {"workspace_id": _ID},
+    "pocket_git_diff": {
+        "workspace_id": _ID,
+        "rev_a": _REV,
+        "rev_b": _REV,
+        "path": ArgSpec("string", required=False, min_len=1, max_len=512),
+    },
+    "pocket_clone_state": {"workspace_id": _ID},
+    "pocket_index": {"workspace_id": _ID},
+    "pocket_index_search": {"workspace_id": _ID, "query": _QUERY},
+    "pocket_preview_edit": {
+        "workspace_id": _ID,
+        "relative_path": _REL_PATH,
+        "replacement": ArgSpec("string", min_len=0, max_len=512 * 1024),
+    },
+    "pocket_apply_edit": {
+        "workspace_id": _ID,
+        "relative_path": _REL_PATH,
+        "replacement": ArgSpec("string", min_len=0, max_len=512 * 1024),
+        "expected_sha256": ArgSpec("string", min_len=64, max_len=64, pattern=r"^[0-9a-f]{64}$"),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_job_control": {"workspace_id": _ID, "action": _ACTION},
+    "pocket_egress_ledger": {},
+    "pocket_grant_network": {
+        "workspace_id": _ID,
+        "url": ArgSpec(
+            "string",
+            min_len=1,
+            max_len=256,
+            pattern=r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?$",
+        ),
+        "purpose": ArgSpec(
+            "string",
+            required=False,
+            min_len=1,
+            max_len=40,
+            pattern=r"^[a-z_]+$",
+        ),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+}
+
+
+@dataclass(frozen=True)
+class ToolCallVerdict:
+    ok: bool
+    tool: str
+    reason: str
+    args: dict[str, Any]
+
+
+def _type_ok(spec: ArgSpec, value: Any) -> bool:
+    if spec.kind == "string":
+        return type(value) is str
+    if spec.kind == "integer":
+        return type(value) is int
+    if spec.kind == "boolean":
+        return type(value) is bool
+    return False
+
+
+def validate_tool_call(call: Any) -> ToolCallVerdict:
+    if not isinstance(call, dict):
+        return ToolCallVerdict(False, "", "tool_call_not_object", {})
+    extra = set(call) - {"tool", "arguments"}
+    if extra:
+        return ToolCallVerdict(False, "", "unknown_call_field", {})
+    tool = call.get("tool")
+    if type(tool) is not str or not tool:
+        return ToolCallVerdict(False, "", "missing_tool", {})
+    spec = TOOL_SPECS.get(tool)
+    if spec is None:
+        return ToolCallVerdict(False, str(tool), "unknown_tool", {})
+    args = call.get("arguments", {})
+    if not isinstance(args, dict):
+        return ToolCallVerdict(False, tool, "arguments_not_object", {})
+    for key in args:
+        if key not in spec:
+            return ToolCallVerdict(False, tool, "unknown_argument", {})
+    normalized: dict[str, Any] = {}
+    for name, arg_spec in spec.items():
+        if name not in args:
+            if arg_spec.required:
+                return ToolCallVerdict(False, tool, "missing_argument", {})
+            continue
+        value = args[name]
+        if not _type_ok(arg_spec, value):
+            return ToolCallVerdict(False, tool, "invalid_type", {})
+        if arg_spec.kind == "string":
+            if arg_spec.min_len is not None and len(value) < arg_spec.min_len:
+                return ToolCallVerdict(False, tool, "invalid_value", {})
+            if arg_spec.max_len is not None and len(value) > arg_spec.max_len:
+                return ToolCallVerdict(False, tool, "invalid_value", {})
+            if arg_spec.pattern is not None and not re.fullmatch(arg_spec.pattern, value):
+                return ToolCallVerdict(False, tool, "invalid_value", {})
+            if arg_spec.enum is not None and value not in arg_spec.enum:
+                return ToolCallVerdict(False, tool, "invalid_value", {})
+        elif arg_spec.kind == "integer":
+            if arg_spec.minimum is not None and value < arg_spec.minimum:
+                return ToolCallVerdict(False, tool, "invalid_value", {})
+            if arg_spec.maximum is not None and value > arg_spec.maximum:
+                return ToolCallVerdict(False, tool, "invalid_value", {})
+        normalized[name] = value
+    return ToolCallVerdict(True, tool, "ok", normalized)
+
+
+@dataclass(frozen=True)
+class ToolOutcome:
+    ok: bool
+    tool: str
+    reason: str
+    executed: bool
+    result: dict[str, Any] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "tool": self.tool,
+            "reason": self.reason,
+            "executed": self.executed,
+            "result": self.result,
+        }
+
+
+class PocketToolExecutor:
+    """Schema gate + strict dispatch table + correctness counters."""
+
+    def __init__(self, handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]]) -> None:
+        missing = set(TOOL_SPECS) - set(handlers)
+        if missing:
+            raise ValueError("missing_tool_handlers:" + ",".join(sorted(missing)))
+        self._handlers = dict(handlers)
+        self._attempts = 0
+        self._accepted = 0
+        self._rejected = 0
+        self._executed_ok = 0
+        self._executed_failed = 0
+        self._rejection_reasons: dict[str, int] = {}
+
+    def execute(self, call: Any) -> ToolOutcome:
+        self._attempts += 1
+        verdict = validate_tool_call(call)
+        if not verdict.ok:
+            self._rejected += 1
+            self._rejection_reasons[verdict.reason] = self._rejection_reasons.get(verdict.reason, 0) + 1
+            return ToolOutcome(ok=False, tool=verdict.tool, reason=verdict.reason, executed=False)
+        self._accepted += 1
+        handler = self._handlers[verdict.tool]
+        try:
+            result = handler(dict(verdict.args))
+        except Exception as exc:  # noqa: BLE001 - boundary converts to reason code
+            self._executed_failed += 1
+            reason = getattr(exc, "code", None) or str(exc) or type(exc).__name__
+            return ToolOutcome(ok=False, tool=verdict.tool, reason=str(reason)[:120], executed=True)
+        self._executed_ok += 1
+        return ToolOutcome(ok=True, tool=verdict.tool, reason="ok", executed=True, result=result or {})
+
+    def stats(self) -> dict[str, Any]:
+        rate = (self._executed_ok / self._attempts) if self._attempts else 0.0
+        return {
+            "attempts": self._attempts,
+            "accepted": self._accepted,
+            "rejected": self._rejected,
+            "executed_ok": self._executed_ok,
+            "executed_failed": self._executed_failed,
+            "correctness_rate": round(rate, 4),
+            "rejection_reasons": dict(sorted(self._rejection_reasons.items())),
+        }

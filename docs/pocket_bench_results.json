@@ -1,0 +1,258 @@
+{
+  "energy_per_completed_task": {
+    "assumption_nominal_watts": 2.5,
+    "cpu_seconds_per_task": 0.002186,
+    "estimated_milliwatt_hours_per_task": 0.001518,
+    "measured_percent_points_per_task": null,
+    "note": "CPU-time-based estimate, not a battery measurement. Use a device battery meter for measured energy per task.",
+    "status": "estimate_only_unmeasured",
+    "task_definition": "one bundle of 8 read-only fast-path ops (no model call)",
+    "tasks_completed": 10,
+    "wall_seconds_per_task": 0.002185
+  },
+  "first_response_ms": {
+    "iterations": 25,
+    "model_calls": 0,
+    "note": "wall-clock on the host named in the report; no model call is made",
+    "ops": {
+      "git_diff": {
+        "max_ms": 0.37,
+        "median_ms": 0.3364,
+        "min_ms": 0.3178,
+        "p95_ms": 0.3684
+      },
+      "git_log": {
+        "max_ms": 1.3707,
+        "median_ms": 0.2551,
+        "min_ms": 0.1943,
+        "p95_ms": 0.2824
+      },
+      "git_status": {
+        "max_ms": 0.5062,
+        "median_ms": 0.2684,
+        "min_ms": 0.2588,
+        "p95_ms": 0.315
+      },
+      "index_search": {
+        "max_ms": 0.1057,
+        "median_ms": 0.0606,
+        "min_ms": 0.0595,
+        "p95_ms": 0.0758
+      },
+      "list_files": {
+        "max_ms": 0.7136,
+        "median_ms": 0.5258,
+        "min_ms": 0.5044,
+        "p95_ms": 0.6619
+      },
+      "read_file": {
+        "max_ms": 0.1063,
+        "median_ms": 0.0554,
+        "min_ms": 0.0538,
+        "p95_ms": 0.0764
+      },
+      "search_files": {
+        "max_ms": 0.7603,
+        "median_ms": 0.6236,
+        "min_ms": 0.6091,
+        "p95_ms": 0.6943
+      },
+      "text_status_command": {
+        "max_ms": 0.4457,
+        "median_ms": 0.2731,
+        "min_ms": 0.2615,
+        "p95_ms": 0.3676
+      }
+    },
+    "overall_median_ms": 0.2708
+  },
+  "generated_ts": 1798356381.9960384,
+  "honesty": "Measured on the named host/device only. Values are single-device evidence, not a cross-device comparison; energy is labelled estimate_only_unmeasured unless a device battery meter supplied measured values.",
+  "host": {
+    "machine": "x86_64",
+    "platform": "Linux-6.18.67-x86_64-with-glibc2.34",
+    "python": "3.13.17"
+  },
+  "scope": "Pocket Runtime no-model fast path + strict tool schema on one cloned workspace",
+  "tool_call_correctness": {
+    "cases": [
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_list_files",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_read_file",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_search_files",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_git_log",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_git_status",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_clone_state",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_index",
+        "reason": "ok"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": true,
+        "expected_accept": true,
+        "name": "valid_egress_ledger",
+        "reason": "ok"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_unknown_tool",
+        "reason": "unknown_tool"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_unknown_argument",
+        "reason": "unknown_argument"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_missing_argument",
+        "reason": "missing_argument"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_wrong_type",
+        "reason": "invalid_type"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_bool_as_integer",
+        "reason": "invalid_type"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_out_of_range",
+        "reason": "invalid_value"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_unknown_call_field",
+        "reason": "unknown_call_field"
+      },
+      {
+        "accepted": false,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": false,
+        "name": "invalid_arguments_not_object",
+        "reason": "arguments_not_object"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": true,
+        "name": "invalid_path_traversal_rejected_by_executor",
+        "reason": "invalid_relative_path"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": true,
+        "name": "invalid_edit_without_confirmation",
+        "reason": "explicit_edit_approval_required"
+      },
+      {
+        "accepted": true,
+        "correct": true,
+        "exec_ok": false,
+        "expected_accept": true,
+        "name": "invalid_grant_without_confirmation",
+        "reason": "egress_requires_explicit_user_permission"
+      }
+    ],
+    "correct": 19,
+    "correctness_rate": 1.0,
+    "executor_stats": {
+      "accepted": 11,
+      "attempts": 19,
+      "correctness_rate": 0.4211,
+      "executed_failed": 3,
+      "executed_ok": 8,
+      "rejected": 8,
+      "rejection_reasons": {
+        "arguments_not_object": 1,
+        "invalid_type": 2,
+        "invalid_value": 1,
+        "missing_argument": 1,
+        "unknown_argument": 1,
+        "unknown_call_field": 1,
+        "unknown_tool": 1
+      }
+    },
+    "total": 19
+  },
+  "workload": {
+    "measured_at": "2026-12-27T07:26:22Z",
+    "repo_files": 2,
+    "source_mode": "git_clone"
+  }
+}

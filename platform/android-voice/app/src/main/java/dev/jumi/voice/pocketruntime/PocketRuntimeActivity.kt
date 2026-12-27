@@ -1,7 +1,13 @@
 package dev.jumi.voice.pocketruntime
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -32,6 +38,28 @@ class PocketRuntimeActivity : Activity() {
     var onRunRequested: ((String, Boolean, (PocketRunUiState) -> Unit) -> Unit)? = null
     var onStopRequested: ((String) -> Unit)? = null
 
+    private fun readDevicePacingInput(): DeviceThermalProbe.PacingInput {
+        val batteryManager = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val percent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.currentThermalStatus
+                ?: DeviceThermalProbe.THERMAL_NONE
+        } else {
+            DeviceThermalProbe.THERMAL_NONE
+        }
+        val valid = percent in 0..100 && thermal in 0..6
+        return DeviceThermalProbe.PacingInput(
+            thermalStatus = thermal.coerceIn(0, 6),
+            batteryPercent = if (percent in 0..100) percent else 100,
+            charging = charging,
+            valid = valid,
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(resources.getIdentifier("activity_pocket_runtime", "layout", packageName))
@@ -49,6 +77,11 @@ class PocketRuntimeActivity : Activity() {
         val fileEditor = findViewById<EditText>(id("pocket_file_editor"))
         val diffText = findViewById<TextView>(id("pocket_diff_text"))
         val listFilesBtn = findViewById<Button>(id("pocket_list_files_button"))
+        val gitLogBtn = findViewById<Button>(id("pocket_git_log_button"))
+        val gitStatusBtn = findViewById<Button>(id("pocket_git_status_button"))
+        val pauseBtn = findViewById<Button>(id("pocket_pause_button"))
+        val resumeBtn = findViewById<Button>(id("pocket_resume_button"))
+        val takeControlBtn = findViewById<Button>(id("pocket_take_control_button"))
         val searchBtn = findViewById<Button>(id("pocket_search_button"))
         val readFileBtn = findViewById<Button>(id("pocket_read_file_button"))
         val previewEditBtn = findViewById<Button>(id("pocket_preview_edit_button"))
@@ -85,12 +118,18 @@ class PocketRuntimeActivity : Activity() {
                 reportText.text = "Runtime not available on this build (HTTPS link validated: $result)."
                 return@setOnClickListener
             }
-            reportText.text = "Inspecting on-device in isolated workspace..."
+            val pacingInput = readDevicePacingInput()
+            val localPacing = DeviceThermalProbe.visible(pacingInput, DeviceThermalProbe.decide(pacingInput))
+            reportText.text = "Inspecting on-device (Git clone) in isolated workspace...\nPacing: $localPacing"
             executor.execute {
+                val pacingReply = transport.pocketDeviceState(
+                    pacingInput.thermalStatus, pacingInput.batteryPercent, pacingInput.charging,
+                )
                 val reply = transport.pocketInspect(result)
                 runOnUiThread {
                     if (!reply.ok) {
-                        reportText.text = "Blocked: ${reply.reason.ifBlank { "inspect_failed" }}"
+                        val blockedPacing = pacingReply.pacingState.ifBlank { localPacing }
+                        reportText.text = "Blocked: ${reply.reason.ifBlank { "inspect_failed" }}\nPacing: $blockedPacing"
                         runBtn.isEnabled = false
                         return@runOnUiThread
                     }
@@ -107,6 +146,14 @@ class PocketRuntimeActivity : Activity() {
                         networkPolicy = reply.networkPolicy.ifBlank { "denied_by_default" },
                         personalMemoryAccess = reply.personalMemoryAccess,
                         credentialsAccess = reply.credentialsAccess,
+                        sourceMode = reply.sourceMode,
+                        cloneState = reply.cloneState,
+                        historyAvailable = reply.historyAvailable,
+                        indexFiles = reply.indexFiles,
+                        branch = reply.branch,
+                        headCommit = reply.headCommit,
+                        jobId = reply.jobId,
+                        pacingState = pacingReply.pacingState.ifBlank { reply.pacingState.ifBlank { localPacing } },
                     )
                     controller.onInspectionLoaded(state)
                     reportText.text = buildReportText(state)
@@ -304,14 +351,99 @@ class PocketRuntimeActivity : Activity() {
             }
             receiptText.text = "Kill switch sent for workspace $wid."
         }
+
+        gitLogBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            diffText.text = "Reading Git history..."
+            executor.execute {
+                val reply = transport.pocketGitLog(wid)
+                runOnUiThread {
+                    diffText.text = if (reply.ok) {
+                        parseStringArray(reply.filesJson).joinToString("\n").ifBlank { "No commits." }
+                    } else {
+                        "Blocked: ${reply.reason}"
+                    }
+                }
+            }
+        }
+
+        gitStatusBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            diffText.text = "Reading Git status..."
+            executor.execute {
+                val reply = transport.pocketGitStatus(wid)
+                runOnUiThread {
+                    diffText.text = if (reply.ok) {
+                        parseStringArray(reply.filesJson).joinToString("\n").ifBlank { "clean" }
+                    } else {
+                        "Blocked: ${reply.reason}"
+                    }
+                }
+            }
+        }
+
+        val runJobControl: (String) -> Unit = { action ->
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                receiptText.text = "Inspect a repository first."
+            } else {
+                val transport = pocketTransport()
+                if (transport == null) {
+                    receiptText.text = "Pocket Runtime transport unavailable."
+                } else {
+                    receiptText.text = "Job $action requested..."
+                    val pacingInput = readDevicePacingInput()
+                    executor.execute {
+                        transport.pocketDeviceState(
+                            pacingInput.thermalStatus,
+                            pacingInput.batteryPercent,
+                            pacingInput.charging,
+                        )
+                        val reply = transport.pocketJobControl(wid, action)
+                        runOnUiThread {
+                            receiptText.text = if (reply.ok) {
+                                "Job ${reply.status.ifBlank { "ok" }} (${reply.jobId})\n${reply.stateText}"
+                            } else {
+                                "Blocked: ${reply.reason}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pauseBtn.setOnClickListener { runJobControl("pause") }
+        resumeBtn.setOnClickListener { runJobControl("resume") }
+        takeControlBtn.setOnClickListener { runJobControl("take_control") }
     }
 
     private fun buildReportText(s: PocketInspectionUiState): String = buildString {
         appendLine("Workspace: ${s.workspaceId} (${s.category} / ${s.supportLevel})")
         appendLine("Compatibility: ${s.compatibilityReason}")
         appendLine("Security Risk: ${s.securityOverallSeverity} (${s.securityFindings.size} findings)")
-        appendLine("Network: ${s.networkPolicy} | Personal memory: ${s.personalMemoryAccess}")
-        appendLine("Import: GitHub source archive snapshot; Git history and branches are not included.")
+        if (s.sourceMode == "git_clone") {
+            appendLine(
+                "Source: Git clone with history | branch ${s.branch} | head ${s.headCommit.take(12)} | " +
+                    "index ${s.indexFiles} files",
+            )
+        } else {
+            val mode = s.sourceMode.ifBlank { "archive_snapshot_fallback" }
+            appendLine("Source: $mode (snapshot fallback: Git history is not included)")
+        }
+        if (s.cloneState.isNotBlank()) {
+            val jobSuffix = if (s.jobId.isNotBlank()) " (job ${s.jobId})" else ""
+            appendLine("Clone state: ${s.cloneState}$jobSuffix")
+        }
+        if (s.pacingState.isNotBlank()) appendLine("Pacing: ${s.pacingState}")
+        appendLine("Network: ${s.networkPolicy} | outbound attempts recorded in egress ledger")
+        appendLine("Personal memory: ${s.personalMemoryAccess} | Credentials: ${s.credentialsAccess}")
         appendLine("Phone execution: blocked until a real kernel-isolated runner is available.")
         if (s.blockReason.isNotBlank()) appendLine("Status: ${s.blockReason}")
     }

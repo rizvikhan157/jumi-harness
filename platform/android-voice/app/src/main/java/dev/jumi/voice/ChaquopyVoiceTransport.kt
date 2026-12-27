@@ -1649,6 +1649,37 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         "pocket_apply_edit", workspaceId, relativePath, replacement, expectedSha256, userConfirmed,
     )
 
+    override fun pocketDeviceState(
+        thermalStatus: Int,
+        batteryPercent: Int,
+        charging: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall(
+        "pocket_device_state", thermalStatus, batteryPercent, charging,
+    )
+
+    override fun pocketGitLog(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_git_log", workspaceId)
+
+    override fun pocketGitStatus(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_git_status", workspaceId)
+
+    override fun pocketGitDiff(
+        workspaceId: String,
+        revA: String,
+        revB: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_git_diff", workspaceId, revA, revB)
+
+    override fun pocketCloneState(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_clone_state", workspaceId)
+
+    override fun pocketJobControl(
+        workspaceId: String,
+        action: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_job_control", workspaceId, action)
+
+    override fun pocketFast(command: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_fast", command)
+
     private fun pocketCall(
         fn: String,
         vararg args: Any?,

@@ -5443,9 +5443,29 @@ def _int_arg(value, fallback=0):
         return fallback
 
 
-def pocket_inspect(repo_url):
+def _pocket_reason(exc):
+    return str(getattr(exc, "code", "") or "") or type(exc).__name__
+
+
+def pocket_inspect(repo_url, depth=None, branch=None, credential_handle=None):
     try:
-        card = _ensure_hub().pocket.submit_repo_link(str(repo_url or ""))
+        depth_arg = None
+        if depth not in (None, ""):
+            try:
+                depth_arg = int(depth)
+            except Exception:  # noqa: BLE001 - invalid depth fails closed in engine
+                return _hub_fail("invalid_depth")
+        branch_arg = str(branch or "").strip() or None
+        handle_arg = str(credential_handle or "").strip() or None
+        # Tapping Inspect on an explicit repo link is the user's explicit
+        # network permission for this one clone job (recorded in the ledger).
+        card = _ensure_hub().pocket.submit_repo_link(
+            str(repo_url or ""),
+            user_confirmed_network=True,
+            depth=depth_arg,
+            branch=branch_arg,
+            credential_handle=handle_arg,
+        )
         return {
             "ok": True,
             "reason": "",
@@ -5463,9 +5483,22 @@ def pocket_inspect(repo_url):
             "network_policy": card.network_policy,
             "personal_memory_access": bool(card.personal_memory_access),
             "credentials_access": bool(card.credentials_access),
+            "source_mode": card.source_mode,
+            "clone_state": card.clone_state,
+            "history_available": bool(card.history_available),
+            "index_files": int(card.index_files),
+            "branch": card.branch,
+            "head": card.head,
+            "job_id": card.job_id,
+            "pacing_state": card.pacing_state,
         }
     except Exception as exc:  # noqa: BLE001 - boundary never raises
-        return _hub_fail(type(exc).__name__)
+        code = _pocket_reason(exc)
+        reply = _hub_fail(code)
+        paused_job = getattr(exc, "job_id", None)
+        if paused_job:
+            reply["job_id"] = paused_job
+        return reply
 
 
 def pocket_approve_run(workspace_id, user_confirmed, allow_dependency_download=False):
@@ -5572,6 +5605,158 @@ def pocket_apply_edit(workspace_id, relative_path, replacement, expected_sha256,
         return {"ok": True, "reason": "", "new_sha256": digest}
     except Exception as exc:  # noqa: BLE001
         return _hub_fail(type(exc).__name__)
+
+
+def pocket_clone_state(workspace_id):
+    try:
+        state = _ensure_hub().pocket.clone_state(str(workspace_id or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": state.get("workspace_id", ""),
+            "source_mode": state.get("source_mode", ""),
+            "clone_state": state.get("clone_state", ""),
+            "history_available": bool(state.get("history_available", False)),
+            "branch": state.get("branch", ""),
+            "head": state.get("head", ""),
+            "job_state": (state.get("job") or {}).get("state", ""),
+            "pacing_state": (state.get("pacing") or {}).get("visible", ""),
+            "state_text": json.dumps(state),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_git_log(workspace_id, limit=50):
+    try:
+        commits = _ensure_hub().pocket.git_log(str(workspace_id or ""), limit=_int_arg(limit, 50) or 50)
+        lines = [f"{c['sha'][:12]} {c['subject']} ({c['author']})" for c in commits]
+        return {
+            "ok": True,
+            "reason": "",
+            "history_available": True,
+            "history_json": json.dumps(commits),
+            "files_json": json.dumps(lines),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_git_branches(workspace_id):
+    try:
+        branches = _ensure_hub().pocket.git_branches(str(workspace_id or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "branch": str(branches.get("current") or ""),
+            "head": str(branches.get("head") or ""),
+            "files_json": json.dumps(branches),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_git_status(workspace_id):
+    try:
+        status = _ensure_hub().pocket.git_status(str(workspace_id or ""))
+        lines = (
+            [f"M {p}" for p in status.get("modified", [])]
+            + [f"D {p}" for p in status.get("deleted", [])]
+            + [f"? {p}" for p in status.get("untracked", [])]
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "status": "clean" if status.get("clean") else "dirty",
+            "files_json": json.dumps(lines if lines else ["clean"]),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_git_diff(workspace_id, rev_a="", rev_b="", path=""):
+    try:
+        text = _ensure_hub().pocket.git_diff(
+            str(workspace_id or ""),
+            str(rev_a or "").strip() or None,
+            str(rev_b or "").strip() or None,
+            path=str(path or "").strip() or None,
+        )
+        return {"ok": True, "reason": "", "diff_text": text}
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_index(workspace_id, query=""):
+    try:
+        pocket = _ensure_hub().pocket
+        if str(query or "").strip():
+            data = pocket.search_index(str(workspace_id or ""), str(query))
+        else:
+            data = pocket.index_summary(str(workspace_id or ""))
+        return {"ok": True, "reason": "", "files_json": json.dumps(data)}
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_job_control(workspace_id, action):
+    try:
+        job = _ensure_hub().pocket.job_control(str(workspace_id or ""), str(action or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "status": job.get("state", ""),
+            "job_id": job.get("job_id", ""),
+            "state_text": json.dumps(job),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_device_state(thermal_status=0, battery_percent=100, charging=False):
+    try:
+        reply = _ensure_hub().pocket.set_device_state(
+            _int_arg(thermal_status, -1), _int_arg(battery_percent, -1), _bool_arg(charging)
+        )
+        pacing = reply.get("visible", "")
+        return {
+            "ok": bool(reply.get("ok", False)),
+            "reason": str(reply.get("reason", "") or ""),
+            "status": str(reply.get("action", "") or ""),
+            "pacing_state": pacing,
+            "state_text": json.dumps(reply),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_egress_ledger():
+    try:
+        summary = _ensure_hub().pocket.egress_summary()
+        return {
+            "ok": True,
+            "reason": "",
+            "history_json": json.dumps(summary.get("entries", [])),
+            "state_text": json.dumps({k: v for k, v in summary.items() if k != "entries"}),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
+
+
+def pocket_fast(command):
+    """No-model fast path: deterministic file/git/index work without an LLM call."""
+    try:
+        result = _ensure_hub().pocket.fast_path().handle_text(str(command or ""))
+        return {
+            "ok": bool(result.handled and result.ok),
+            "reason": str(result.reason or ""),
+            "status": str(result.tool or ""),
+            "handled": bool(result.handled),
+            "files_json": json.dumps(result.data),
+            "state_text": f"model_calls={result.model_calls}",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_reason(exc))
 
 
 def copilot_status():

@@ -1163,6 +1163,16 @@ class JumiCoreBridge(private val context: Context) {
         val fileSha256: String = "",
         val newSha256: String = "",
         val diffText: String = "",
+        val sourceMode: String = "",
+        val cloneState: String = "",
+        val historyAvailable: Boolean = false,
+        val indexFiles: Int = 0,
+        val branch: String = "",
+        val headCommit: String = "",
+        val jobId: String = "",
+        val pacingState: String = "",
+        val stateText: String = "",
+        val historyJson: String = "",
     )
 
     interface PocketTransport {
@@ -1181,6 +1191,20 @@ class JumiCoreBridge(private val context: Context) {
         fun pocketSearchFiles(workspaceId: String, query: String): PocketReply = PocketReply(ok = false, reason = "unavailable")
         fun pocketPreviewEdit(workspaceId: String, relativePath: String, replacement: String): PocketReply = PocketReply(ok = false, reason = "unavailable")
         fun pocketApplyEdit(workspaceId: String, relativePath: String, replacement: String, expectedSha256: String, userConfirmed: Boolean): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketDeviceState(thermalStatus: Int, batteryPercent: Int, charging: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitLog(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitStatus(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitDiff(workspaceId: String, revA: String, revB: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketCloneState(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketJobControl(workspaceId: String, action: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketFast(command: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
     }
 
     data class CopilotWireReply(
@@ -1385,6 +1409,16 @@ internal object WireReplyParsers {
             fileSha256 = map["file_sha256"]?.toString().orEmpty(),
             newSha256 = map["new_sha256"]?.toString().orEmpty(),
             diffText = map["diff_text"]?.toString().orEmpty(),
+            sourceMode = map["source_mode"]?.toString().orEmpty(),
+            cloneState = map["clone_state"]?.toString().orEmpty(),
+            historyAvailable = truthy(map["history_available"]),
+            indexFiles = map["index_files"]?.toString()?.toIntOrNull() ?: 0,
+            branch = map["branch"]?.toString().orEmpty(),
+            headCommit = map["head"]?.toString().orEmpty(),
+            jobId = map["job_id"]?.toString().orEmpty(),
+            pacingState = map["pacing_state"]?.toString().orEmpty(),
+            stateText = map["state_text"]?.toString().orEmpty(),
+            historyJson = map["history_json"]?.toString().orEmpty(),
         )
 
     fun copilot(map: Map<String, Any?>): JumiCoreBridge.CopilotWireReply =

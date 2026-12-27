@@ -211,6 +211,7 @@ class JumiHub:
             app_private_root=self.root,
             owner_peer_id=owner_peer_id,
         )
+        self._repo_transport_injected = repo_transport is not None
         self.transport = repo_transport or HttpsRepoTransport()
         # Owner items #1/#7: the SEO auditor (https-only, fail-closed)
         # and the persisted Personal Algorithm rules store, both under
@@ -226,10 +227,20 @@ class JumiHub:
             self.root / "hardware_devices.json",
             transport=HttpSsdpTransport(),
         )
-        self.pocket = PocketRuntimeService(
-            self.root / "pocket_workspaces",
-            cloner=self.transport.fetch_and_extract,
-        )
+        if self._repo_transport_injected:
+            # A caller-injected transport (tests/fixtures) stays on the labelled
+            # archive snapshot path and never opens a real network socket.
+            self.pocket = PocketRuntimeService(
+                self.root / "pocket_workspaces",
+                cloner=self.transport.fetch_and_extract,
+            )
+        else:
+            # Real Git clone is the default; the archive snapshot transport is
+            # kept only as a labelled fallback when Git transport cannot proceed.
+            self.pocket = PocketRuntimeService(
+                self.root / "pocket_workspaces",
+                fallback_cloner=self.transport.fetch_and_extract,
+            )
 
     def master_revoke_all(self) -> dict[str, Any]:
         """Atomically revoke phone control, stop all Copilot workspaces, and trip Pocket kill switch."""
@@ -491,7 +502,9 @@ class JumiHub:
                 activity_receipt={"url": parsed.params["url"]},
             )
             try:
-                card = self.pocket.submit_repo_link(parsed.params["url"])
+                card = self.pocket.submit_repo_link(
+                    parsed.params["url"], user_confirmed_network=True
+                )
             except Exception as exc:
                 self.copilot.record_step(
                     ws.workspace_id,

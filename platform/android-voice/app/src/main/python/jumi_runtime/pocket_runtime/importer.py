@@ -68,6 +68,29 @@ class PocketRepoImporter:
             dependency_download_approved=False,
         )
 
+    def assess_existing(
+        self,
+        workspace_path: Path,
+        *,
+        workspace_id: str,
+        source_label: str,
+    ) -> ImportAssessment:
+        """Assess a workspace already placed under the app-private root (e.g. a git clone)."""
+        dest = Path(workspace_path).resolve()
+        if not dest.is_relative_to(self.root) or not dest.is_dir():
+            raise ValueError("Workspace path is outside the app-private root.")
+        compat = classify_repository(dest)
+        security = scan_repository_security(dest)
+        return ImportAssessment(
+            workspace_id=workspace_id,
+            workspace_path=dest,
+            source_label=source_label,
+            compatibility=compat,
+            security=security,
+            run_approved_by_user=False,
+            dependency_download_approved=False,
+        )
+
     def approve_run(
         self,
         assessment: ImportAssessment,

@@ -36,6 +36,14 @@ data class PocketInspectionUiState(
     val networkPolicy: String = "denied_by_default",
     val personalMemoryAccess: Boolean = false,
     val credentialsAccess: Boolean = false,
+    val sourceMode: String = "",
+    val cloneState: String = "",
+    val historyAvailable: Boolean = false,
+    val indexFiles: Int = 0,
+    val branch: String = "",
+    val headCommit: String = "",
+    val jobId: String = "",
+    val pacingState: String = "",
 )
 
 data class PocketRunUiState(

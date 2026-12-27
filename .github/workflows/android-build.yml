@@ -158,6 +158,18 @@ jobs:
             -include-runtime -d /tmp/agentteam_contract.jar 2>&1 | tee /tmp/agentteam.log
           java -jar /tmp/agentteam_contract.jar 2>&1 | tee -a /tmp/agentteam.log
 
+      # Pocket Runtime on-phone git seat: the thermal/battery pacing decision
+      # is pure JVM, and the source contracts pin device state, git log/status,
+      # job control and clone-state wiring across transport, bridge and UI.
+      - name: Pocket device pacing seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/DeviceThermalProbe.kt \
+            app/src/test/java/dev/jumi/voice/PocketDeviceSeatTest.kt \
+            -include-runtime -d /tmp/pocket_device_seat.jar 2>&1 | tee /tmp/pocket_device.log
+          java -jar /tmp/pocket_device_seat.jar 2>&1 | tee -a /tmp/pocket_device.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness
