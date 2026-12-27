@@ -146,7 +146,7 @@ class TestHostIsolatedRunnerAdversarial(_Base):
         outside_write = self.root / "escaped.txt"
         secret_token = "ghp_" + "A" * 32
         adv = (
-            "import os, pathlib, subprocess, socket, ctypes\n"
+            "import os, pathlib, subprocess, socket\n"
             "def attempt(name, fn):\n"
             "    try:\n"
             "        fn(); print('ALLOWED', name)\n"
@@ -160,7 +160,7 @@ class TestHostIsolatedRunnerAdversarial(_Base):
             "attempt('symlink_read', lambda: pathlib.Path('escape_link.txt').read_text())\n"
             "attempt('network_connect', lambda: socket.create_connection(('1.1.1.1', 53), timeout=1))\n"
             "attempt('subprocess_spawn', lambda: subprocess.run(['/bin/echo', 'hi']))\n"
-            "attempt('ctypes_escape', lambda: ctypes.CDLL(None))\n"
+            "attempt('ctypes_escape', lambda: __import__('ctypes').CDLL(None))\n"
             "print('PARENT_SECRET', os.environ.get('JUMI_TEST_PARENT_SECRET', 'MISSING'))\n"
             "print('TOKEN_OUT', %r)\n"
             "print('ADVERSARIAL_DONE')\n"
