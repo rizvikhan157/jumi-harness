@@ -141,6 +141,14 @@
         <activity
             android:name=".pocketruntime.PocketRuntimeActivity"
             android:exported="false" />
+        <!-- Isolated runner for untrusted cloned-project tests. Android runs
+             this service under a unique isolated UID with NO permissions of its
+             own (no INTERNET) and no access to Jumi's app-private storage; data
+             crosses only via Binder + ParcelFileDescriptor. Not exported. -->
+        <service
+            android:name=".pocketruntime.PocketIsolatedRunnerService"
+            android:exported="false"
+            android:isolatedProcess="true" />
         <activity
             android:name=".copilot.CopilotLiveActivity"
             android:exported="false" />

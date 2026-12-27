@@ -118,22 +118,61 @@ class TestPocketRuntimeEndToEnd(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.read_file(card.workspace_id, "../editable/src/main.py")
 
-    def test_android_runner_is_blocked_without_kernel_isolation(self) -> None:
+    def test_android_runner_routes_to_isolated_boundary_or_fails_closed(self) -> None:
         repo = self._make_repo("runtime_check", {"main.py": "print(1)\n"})
         card = self.service.submit_local_snapshot(repo)
         self.service.approve_inspection(card.workspace_id, user_confirmed=True)
         import jumi_runtime.pocket_runtime.sandbox as sandbox
+        from jumi_runtime.pocket_runtime.isolated_runner import (
+            ANDROID_ISOLATION_LEVEL,
+            clear_android_isolated_runner,
+            install_android_isolated_runner,
+        )
 
+        clear_android_isolated_runner()
         old = getattr(sandbox.sys, "getandroidapilevel", None)
         sandbox.sys.getandroidapilevel = lambda: 35
         try:
+            # No isolatedProcess boundary installed: fail closed with the exact
+            # new reason, never the removed blanket kernel-runner block.
             receipt = self.service.run_workspace(card.workspace_id, (sys.executable, "main.py"))
+            self.assertEqual(receipt.status, "denied:android_isolated_runner_unavailable")
+            self.assertNotEqual(
+                receipt.status, "denied:blocked_android_no_kernel_isolated_runner"
+            )
+
+            # With the host-supplied isolated boundary registered, the request
+            # is routed to it (never executed in this process).
+            seen: list[dict] = []
+
+            class _Boundary:
+                def execute(self, request: dict) -> dict:
+                    seen.append(dict(request))
+                    return {
+                        "status": "completed",
+                        "exit_code": 0,
+                        "duration_seconds": 0.01,
+                        "stdout_log": "from-isolated-process",
+                        "stderr_log": "",
+                        "cleanup": {
+                            "disposable_workspace_removed": True,
+                            "runner_scratch_removed": True,
+                        },
+                    }
+
+            self.assertTrue(install_android_isolated_runner(_Boundary()))
+            routed = self.service.run_workspace(card.workspace_id, (sys.executable, "main.py"))
+            self.assertEqual(routed.status, "completed")
+            self.assertEqual(routed.isolation_level, ANDROID_ISOLATION_LEVEL)
+            self.assertEqual(routed.stdout_log, "from-isolated-process")
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]["snapshot_ref"], card.workspace_id)
         finally:
+            clear_android_isolated_runner()
             if old is None:
                 del sandbox.sys.getandroidapilevel
             else:
                 sandbox.sys.getandroidapilevel = old
-        self.assertEqual(receipt.status, "denied:blocked_android_no_kernel_isolated_runner")
 
 
 if __name__ == "__main__":

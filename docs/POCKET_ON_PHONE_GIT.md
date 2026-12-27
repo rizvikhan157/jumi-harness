@@ -97,8 +97,10 @@ phone-level speed or battery claim is made from them.
 
 ## Not claimed in this change
 
-- On-phone code generation and a background test runner (later item).
-- An isolated runner for untrusted cloned repo code: Android execution stays
-  fail-closed behind `blocked_android_no_kernel_isolated_runner`.
+- On-phone code generation and a background test runner (covered by
+  `docs/POCKET_GENERATION_TESTS.md`).
+- The isolated runner for untrusted cloned repo code: covered by
+  `docs/ISOLATED_RUNNER.md` (Android routes through an `isolatedProcess`
+  service and blocks toolchains it cannot genuinely host with the exact reason).
 - Device-verified thermal readings: the Kotlin mapping is unit-tested
   off-device; on-device behaviour requires a real phone.

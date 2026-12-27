@@ -27,6 +27,12 @@ from jumi_runtime.pocket_runtime.codeloop import (
     GenerationUnavailable,
     run_generation_schema_correctness,
 )
+from jumi_runtime.pocket_runtime.isolated_runner import (
+    ANDROID_ISOLATION_LEVEL,
+    HOST_ISOLATION_LEVEL,
+    clear_android_isolated_runner,
+    install_android_isolated_runner,
+)
 from jumi_runtime.pocket_runtime.jobs import JobControlError, SimulatedAppKill
 from jumi_runtime.pocket_runtime.measure import (
     find_banned_claims,
@@ -338,21 +344,41 @@ class TestBackgroundTestRunner(_Base):
             }
         )
         wid = self._approved(svc, src)
+        ws = svc._require(wid).workspace_path
+        executions = {"n": 0}
+        original_run = svc.runner.run
+
+        def counting_run(req):
+            executions["n"] += 1
+            return original_run(req)
+
+        svc.runner.run = counting_run  # type: ignore[method-assign]
         paused = svc.run_tests(wid)
         self.assertEqual(paused["status"], "paused")
         self.assertEqual(paused["job_state"], "paused")
-        ws = svc._require(wid).workspace_path
         self.assertFalse((ws / "runs.txt").exists())  # paused before execution
+        self.assertEqual(executions["n"], 0)
 
         state["thermal"] = 0
         resumed = svc.test_control(wid, "resume", job_id=paused["job_id"])
         self.assertEqual(resumed["job"]["state"], "completed")
         self.assertEqual(resumed["test"]["status"], "passed")
-        self.assertEqual((ws / "runs.txt").read_text(encoding="utf-8").split(), ["run"])
+        self.assertEqual(executions["n"], 1)
+        # The marker write happened in the disposable copy: the real cloned
+        # workspace is unchanged and the write comes back as a diff proposal.
+        self.assertFalse((ws / "runs.txt").exists())
+        proposals = resumed["test"]["proposed_diffs"]
+        self.assertTrue(
+            any(p["relative_path"] == "runs.txt" and p["change"] == "added" for p in proposals),
+            proposals,
+        )
+        self.assertEqual(resumed["test"]["isolation_level"], HOST_ISOLATION_LEVEL)
+        self.assertFalse((self.workspaces / "_runner").exists())
 
         # take_control blocks auto-resume until released
         paused2 = svc.run_tests(wid)
         self.assertEqual(paused2["status"], "passed")  # not paused now; start a new paused job
+        self.assertEqual(executions["n"], 2)
         state["thermal"] = 4
         paused3 = svc.run_tests(wid)
         self.assertEqual(paused3["status"], "paused")
@@ -364,14 +390,17 @@ class TestBackgroundTestRunner(_Base):
         state["thermal"] = 0
         done = svc.test_control(wid, "resume", job_id=paused3["job_id"])
         self.assertEqual(done["test"]["status"], "passed")
-        # stop on a paused job is terminal
+        self.assertEqual(executions["n"], 3)
+        # stop on a paused job is terminal and never executes
         state["thermal"] = 4
         paused4 = svc.run_tests(wid)
         stopped = svc.test_control(wid, "stop", job_id=paused4["job_id"])
         self.assertEqual(stopped["test"]["status"], "stopped")
         after_stop = svc.test_control(wid, "resume", job_id=paused4["job_id"])
         self.assertEqual(after_stop["job"]["state"], "stopped")
-        self.assertEqual((ws / "runs.txt").read_text(encoding="utf-8").split().count("run"), 3)
+        self.assertEqual(executions["n"], 3)
+        # Main cloned workspace never written by any run.
+        self.assertFalse((ws / "runs.txt").exists())
 
     def test_app_kill_resume_does_not_duplicate_test_side_effects(self) -> None:
         src = _python_project(
@@ -394,7 +423,19 @@ class TestBackgroundTestRunner(_Base):
             fns["run"] = killed
             return fns
 
+        executions = {"n": 0}
+
+        def counting_run(svc):
+            original = svc.runner.run
+
+            def wrapped(req):
+                executions["n"] += 1
+                return original(req)
+
+            svc.runner.run = wrapped  # type: ignore[method-assign]
+
         svc1._test_step_fns = kill_after_receipt  # type: ignore[method-assign]
+        counting_run(svc1)
         with self.assertRaises(SimulatedAppKill):
             svc1.run_tests(wid)
         job = svc1.jobs.all_jobs()[-1]
@@ -402,18 +443,27 @@ class TestBackgroundTestRunner(_Base):
         self.assertEqual(job.state, "running")
         self.assertEqual(job.completed_steps, ["discover"])
         ws = svc1._require(wid).workspace_path
-        self.assertEqual((ws / "runs.txt").read_text(encoding="utf-8").split(), ["run"])
+        self.assertEqual(executions["n"], 1)
+        self.assertFalse((ws / "runs.txt").exists())
+        self.assertFalse((self.workspaces / "_runner").exists())
 
         # Fresh service instance over the same app-private directory (app restart).
         svc2 = self._svc()
+        counting_run(svc2)
         resumed = svc2.resume_job(job.job_id)
         self.assertEqual(resumed["state"], "completed")
         final_job = svc2.jobs.get(job.job_id)
         self.assertEqual(final_job.state, "completed")
         self.assertEqual(final_job.completed_steps, ["discover", "run", "finalize"])
         self.assertTrue(final_job.step_results["run"].get("reused"))
-        # Marker written once: no duplicate side effect on resume.
-        self.assertEqual((ws / "runs.txt").read_text(encoding="utf-8").split(), ["run"])
+        # The receipt written before the abrupt kill was reused: the runner was
+        # not executed a second time and the main workspace was never written.
+        self.assertEqual(executions["n"], 1)
+        self.assertFalse((ws / "runs.txt").exists())
+        reused_proposals = final_job.step_results["run"]["receipt"]["proposed_diffs"]
+        self.assertTrue(
+            any(p["relative_path"] == "runs.txt" and p["change"] == "added" for p in reused_proposals)
+        )
 
     def test_timeout_is_reported_honestly(self) -> None:
         src = _write(
@@ -459,24 +509,73 @@ class TestBackgroundTestRunner(_Base):
         self.assertEqual(controlled["job"]["job_id"], a["job_id"])
         self.assertEqual(svc.jobs.get(b["job_id"]).state, "completed")
 
-    def test_android_gate_stays_closed(self) -> None:
+    def test_android_routes_to_isolated_process_boundary(self) -> None:
         src = _python_project(self.root / "src", calc_body="def double(value):\n    return value * 2\n")
         svc = self._svc()
         wid = self._approved(svc, src)
         had = hasattr(sys, "getandroidapilevel")
         old = getattr(sys, "getandroidapilevel", None)
+        clear_android_isolated_runner()
         sys.getandroidapilevel = lambda: 34  # type: ignore[attr-defined]
         try:
+            # No isolatedProcess boundary wired: fail closed with an honest,
+            # specific reason (the old blanket kernel-runner block is gone).
             reply = svc.run_tests(wid)
+            self.assertEqual(reply["status"], "blocked")
+            self.assertTrue(reply["blocked"])
+            self.assertEqual(reply["reason"], "android_isolated_runner_unavailable")
+            self.assertNotEqual(reply["reason"], "blocked_android_no_kernel_isolated_runner")
+
+            # A host-supplied Android isolated runner boundary receives the job;
+            # this process never executes the project tests itself.
+            seen: list[dict] = []
+
+            class _Boundary:
+                def capabilities(self):
+                    return {"python_unittest": True, "python_pytest": True, "node_test": False}
+
+                def execute(self, request: dict):
+                    seen.append(dict(request))
+                    return {
+                        "status": "completed",
+                        "exit_code": 0,
+                        "duration_seconds": 0.02,
+                        "stdout_log": "isolated-process-test-ok",
+                        "stderr_log": "",
+                        "cleanup": {
+                            "disposable_workspace_removed": True,
+                            "runner_scratch_removed": True,
+                        },
+                    }
+
+            self.assertTrue(install_android_isolated_runner(_Boundary()))
+            routed = svc.run_tests(wid)
+            self.assertEqual(routed["status"], "passed", routed)
+            self.assertEqual(routed["isolation_level"], ANDROID_ISOLATION_LEVEL)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]["snapshot_ref"], wid)
+            self.assertEqual(seen[0]["network_policy"], "denied")
+
+            # node_test is not genuinely hosted by the isolated host -> blocked.
+            node = _write(
+                self.root / "nodeblocked",
+                {
+                    "package.json": json.dumps({"name": "n", "scripts": {"test": "node --test"}}),
+                    "a.test.js": "const test=require('node:test'); test('ok',()=>{});\n",
+                },
+            )
+            nid = svc.submit_local_snapshot(node, source_label="node").workspace_id
+            svc.approve_inspection(nid, user_confirmed=True)
+            nreply = svc.run_tests(nid)
+            self.assertEqual(nreply["status"], "blocked")
+            self.assertEqual(nreply["reason"], "android_isolated_toolchain_unavailable:node_test")
+            self.assertEqual(len(seen), 1)
         finally:
+            clear_android_isolated_runner()
             if had:
                 sys.getandroidapilevel = old  # type: ignore[attr-defined]
             else:
                 delattr(sys, "getandroidapilevel")
-        self.assertEqual(reply["status"], "blocked")
-        self.assertTrue(reply["blocked"])
-        self.assertEqual(reply["reason"], "blocked_android_no_kernel_isolated_runner")
-        self.assertFalse(reply["exit_code"] == 0 and reply["status"] == "passed")
 
     def test_unsupported_toolchains_and_scripts_are_blocked_with_reason(self) -> None:
         svc = self._svc()
@@ -923,7 +1022,11 @@ class TestKotlinAndDocsWiring(unittest.TestCase):
             self.assertIn(fn, bridge, fn)
         docs = (REPO_ROOT / "docs/POCKET_GENERATION_TESTS.md").read_text(encoding="utf-8")
         self.assertIn("estimate_only_unmeasured", docs)
-        self.assertIn("blocked_android_no_kernel_isolated_runner", docs)
+        self.assertNotIn("blocked_android_no_kernel_isolated_runner", docs)
+        self.assertIn("android_isolated_process_service_no_permissions_no_app_private_access", docs)
+        runner_docs = (REPO_ROOT / "docs/ISOLATED_RUNNER.md").read_text(encoding="utf-8")
+        self.assertIn("host_ci_separate_process_disposable_copy_rlimit_env_scrub_interpreter_audit", runner_docs)
+        self.assertIn("android_isolated_process_service_no_permissions_no_app_private_access", runner_docs)
 
 
 if __name__ == "__main__":

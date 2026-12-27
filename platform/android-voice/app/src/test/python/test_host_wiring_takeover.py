@@ -21,6 +21,7 @@ from jumi_runtime import android_bridge as bridge
 def _fake_cloner(url: str, dest: Path) -> None:
     (dest / "index.html").write_text("<h1>demo</h1>", encoding="utf-8")
     (dest / "README.md").write_text("# demo\n", encoding="utf-8")
+    (dest / "hello.py").write_text("print('demo-run')\n", encoding="utf-8")
 
 
 class TestHostWiringTakeover(unittest.TestCase):
@@ -50,14 +51,15 @@ class TestHostWiringTakeover(unittest.TestCase):
         self.assertTrue(card["workspace_id"])
         wid = card["workspace_id"]
         # Run without approval must be refused by Python approval gate.
-        denied = bridge.pocket_run(wid, json.dumps(["python3", "--version"]))
-        # Runner may execute or fail-closed; it must never claim success
-        # without an approval recorded first.
+        denied = bridge.pocket_run(wid, json.dumps(["python3", "hello.py"]))
+        self.assertEqual(denied["status"], "denied:explicit_user_approval_required")
+        # The runner executes an allowlisted argv command on a disposable copy;
+        # the real cloned workspace is not written.
         appr = bridge.pocket_approve_run(wid, True, False)
         self.assertTrue(appr["ok"], appr)
-        run = bridge.pocket_run(wid, json.dumps(["python3", "--version"]))
+        run = bridge.pocket_run(wid, json.dumps(["python3", "hello.py"]))
         self.assertTrue(run["ok"], run)
-        self.assertIn(run["status"], ("completed", "failed", "failed:command_not_available", "timed_out"))
+        self.assertEqual(run["status"], "completed", run)
         stop = bridge.pocket_stop()
         self.assertTrue(stop["ok"])
 

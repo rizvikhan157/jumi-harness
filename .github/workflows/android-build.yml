@@ -170,6 +170,20 @@ jobs:
             -include-runtime -d /tmp/pocket_device_seat.jar 2>&1 | tee /tmp/pocket_device.log
           java -jar /tmp/pocket_device_seat.jar 2>&1 | tee -a /tmp/pocket_device.log
 
+      # Isolated runner seat: the strict Kotlin runner contract (allowlisted
+      # argv only, no shell/paths/traversal, honest per-platform labels) plus
+      # source contracts pinning the android:isolatedProcess service, manifest
+      # flags, ParcelFileDescriptor snapshot transfer, timeout/kill switch,
+      # Chaquopy install and visible running/paused/stopped UI state.
+      - name: Pocket isolated runner seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketIsolatedRunnerContract.kt \
+            app/src/test/java/dev/jumi/voice/PocketIsolatedRunnerSeatTest.kt \
+            -include-runtime -d /tmp/pocket_isolated_runner_seat.jar 2>&1 | tee /tmp/pocket_isolated_runner.log
+          java -jar /tmp/pocket_isolated_runner_seat.jar 2>&1 | tee -a /tmp/pocket_isolated_runner.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness
@@ -273,6 +287,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      # The isolated runner's allowlisted Node tests use the Node permission
+      # model + --test-isolation=none (no child_process). Node 24 is pinned so
+      # the Node adversarial/confinement tests run the same supported surface
+      # as the relay job; older hosts honestly block Node instead.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
 
       - name: Install pytest (pinned)
         # Slice 63: cryptography is CI/CPython-test-only (AES-256-GCM

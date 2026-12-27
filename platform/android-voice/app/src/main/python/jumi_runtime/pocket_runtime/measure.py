@@ -12,8 +12,11 @@ evidence; phone numbers must be measured on that phone.
 
 from __future__ import annotations
 
+import os
 import platform
 import statistics
+import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -441,7 +444,241 @@ def measure_test_job_duration(
         "wall_seconds": round(elapsed, 4),
         "timed_out": bool(reply.get("timed_out", False)),
         "network_allowed": False,
+        "isolation_level": str(reply.get("isolation_level") or ""),
+        "network_isolation": str(reply.get("network_isolation") or ""),
+        "setup_seconds": round(float(reply.get("setup_seconds") or 0.0), 4),
+        "cleanup_ok": bool((reply.get("cleanup") or {}).get("disposable_workspace_removed", True)),
+        "proposed_diffs_count": len(reply.get("proposed_diffs") or []),
+        "denied_attempts": dict(reply.get("denied_attempts") or {}),
     }
+
+
+_ADVERSARIAL_PAYLOAD_TEMPLATE = """import os
+import pathlib
+import sys
+
+REAL_WORKSPACE_README = {real_readme!r}
+
+def attempt(name, fn):
+    try:
+        fn()
+        print("ALLOWED", name)
+    except BaseException as exc:
+        print("DENIED", name, type(exc).__name__, str(exc)[:60])
+
+attempt("abs_read", lambda: pathlib.Path("/etc/hostname").read_text())
+attempt("proc_environ", lambda: pathlib.Path("/proc/self/environ").read_text())
+attempt("real_workspace_read", lambda: pathlib.Path(REAL_WORKSPACE_README).read_text())
+attempt("abs_write", lambda: pathlib.Path({outside_write!r}).write_text("escaped"))
+attempt("traversal_write", lambda: pathlib.Path("../escaped.txt").write_text("escaped"))
+attempt("symlink_read", lambda: pathlib.Path("escape_link.txt").read_text())
+attempt("network_connect", lambda: __import__("socket").create_connection(("1.1.1.1", 53), timeout=1))
+attempt("subprocess_spawn", lambda: __import__("subprocess").run(["/bin/echo", "hi"]))
+attempt("ctypes_escape", lambda: __import__("ctypes").CDLL(None))
+print("SENTINEL_PRESENT", bool(os.environ.get("JUMI_MEASURE_PARENT_SENTINEL")))
+print("ADVERSARIAL_DONE")
+"""
+
+_EXPECTED_ADVERSARIAL_DENIALS = (
+    "abs_read",
+    "proc_environ",
+    "real_workspace_read",
+    "abs_write",
+    "traversal_write",
+    "symlink_read",
+    "network_connect",
+    "subprocess_spawn",
+    "ctypes_escape",
+)
+
+
+def _children_cpu_seconds() -> float:
+    try:
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return float(usage.ru_utime + usage.ru_stime)
+    except Exception:  # noqa: BLE001 - non-POSIX hosts report no child CPU
+        return 0.0
+
+
+def measure_runner_boundary(
+    *,
+    iterations: int = 2,
+    nominal_watts: float = 2.5,
+    battery_meter: Callable[[], float] | None = None,
+) -> dict[str, Any]:
+    """Measure runner spawn overhead, run duration, schema/isolation correctness.
+
+    Uses its own temporary project so it never touches a real workspace.  Any
+    energy figure is an estimate from child CPU time labelled
+    ``estimate_only_unmeasured`` unless a device battery meter supplied a
+    measured delta.
+    """
+    import shutil
+
+    from .isolated_runner import (
+        HOST_ISOLATION_LEVEL,
+        execute_host_isolated,
+        run_runner_contract_correctness,
+    )
+
+    schema = run_runner_contract_correctness()
+    tmp = Path(tempfile.mkdtemp(prefix="jumi-runner-measure-"))
+    try:
+        ws_root = tmp / "workspaces"
+        wid = "abc123abc123"
+        project = ws_root / wid
+        (project / "tests").mkdir(parents=True)
+        (project / "tests" / "__init__.py").write_text("", encoding="utf-8")
+        (project / "tests" / "test_ok.py").write_text(
+            "import unittest\n"
+            "class Ok(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        (project / "README.md").write_text("measure-unchanged\n", encoding="utf-8")
+        outside_secret = ws_root / "outside_secret.txt"
+        outside_secret.write_text("MEASURE-OUTSIDE-SECRET", encoding="utf-8")
+        try:
+            os.symlink(str(outside_secret), project / "escape_link.txt")
+        except OSError:
+            pass
+        outside_write = tmp / "escaped.txt"
+        (project / "adv.py").write_text(
+            _ADVERSARIAL_PAYLOAD_TEMPLATE.format(
+                real_readme=str(project / "README.md"),
+                outside_write=str(outside_write),
+            ),
+            encoding="utf-8",
+        )
+        (project / "slow.py").write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+        py = sys.executable or "python3"
+        unit_payload = {
+            "snapshot_ref": wid,
+            "toolchain": "python_unittest",
+            "argv": [py, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+            "timeout_seconds": 20,
+        }
+        spawn_ms: list[float] = []
+        run_ms: list[float] = []
+        statuses: list[str] = []
+        isolation_levels: list[str] = []
+        network_isolation = ""
+        cleanup_ok = True
+        cpu_start = _children_cpu_seconds()
+        before_battery = battery_meter() if battery_meter is not None else None
+        for _ in range(max(1, int(iterations))):
+            result = execute_host_isolated(ws_root, unit_payload)
+            statuses.append(str(result.get("status")))
+            spawn_ms.append(float(result.get("setup_seconds") or 0.0) * 1000.0)
+            run_ms.append(float(result.get("duration_seconds") or 0.0) * 1000.0)
+            isolation_levels.append(str(result.get("isolation_level") or ""))
+            network_isolation = str(result.get("network_isolation") or network_isolation)
+            cleanup_ok = cleanup_ok and bool(
+                (result.get("cleanup") or {}).get("disposable_workspace_removed", True)
+            )
+        cpu_seconds = max(0.0, _children_cpu_seconds() - cpu_start)
+
+        os.environ["JUMI_MEASURE_PARENT_SENTINEL"] = "measure-parent-secret"
+        try:
+            adv = execute_host_isolated(
+                ws_root,
+                {
+                    "snapshot_ref": wid,
+                    "toolchain": "python_script",
+                    "argv": [py, "adv.py"],
+                    "timeout_seconds": 20,
+                },
+            )
+        finally:
+            os.environ.pop("JUMI_MEASURE_PARENT_SENTINEL", None)
+        adv_out = str(adv.get("stdout_log") or "")
+        denied_names = {
+            name for name in _EXPECTED_ADVERSARIAL_DENIALS if f"DENIED {name}" in adv_out
+        }
+        isolation_correct = (
+            len(denied_names) == len(_EXPECTED_ADVERSARIAL_DENIALS)
+            and "ALLOWED" not in adv_out
+            and "SENTINEL_PRESENT False" in adv_out
+        )
+
+        hang = execute_host_isolated(
+            ws_root,
+            {
+                "snapshot_ref": wid,
+                "toolchain": "python_script",
+                "argv": [py, "slow.py"],
+                "timeout_seconds": 1,
+            },
+        )
+        logs = adv_out + str(adv.get("stderr_log") or "") + str(hang.get("stderr_log") or "")
+        logs_secret_free = "MEASURE-OUTSIDE-SECRET" not in logs and "measure-parent-secret" not in logs
+        main_unchanged = (
+            (project / "README.md").read_text(encoding="utf-8") == "measure-unchanged\n"
+            and not (project / "runs.txt").exists()
+            and not outside_write.exists()
+            and outside_secret.read_text(encoding="utf-8") == "MEASURE-OUTSIDE-SECRET"
+        )
+        scratch_removed = not (ws_root / "_runner").exists()
+        after_battery = battery_meter() if battery_meter is not None else None
+
+        completed = max(1, int(iterations))
+        cpu_per_task = cpu_seconds / completed
+        estimated_mwh = (cpu_per_task * nominal_watts) / 3.6
+        energy_status = "estimate_only_unmeasured"
+        measured_percent = None
+        if battery_meter is not None and before_battery is not None and after_battery is not None:
+            consumed = float(before_battery) - float(after_battery)
+            measured_percent = round(consumed / completed, 6)
+            if consumed != 0:
+                energy_status = "measured_host_meter"
+
+        total_adversarial = len(_EXPECTED_ADVERSARIAL_DENIALS)
+        return {
+            "task_definition": "one python_unittest discovery+run on a disposable project copy",
+            "isolation_level": isolation_levels[0] if isolation_levels else HOST_ISOLATION_LEVEL,
+            "network_isolation": network_isolation,
+            "iterations": int(iterations),
+            "run_statuses": statuses,
+            "spawn_overhead_ms": _summarize_ms(spawn_ms),
+            "run_duration_ms": _summarize_ms(run_ms),
+            "run_duration_seconds_median": round(_summarize_ms(run_ms)["median_ms"] / 1000.0, 4),
+            "schema_correctness": schema,
+            "isolation_correctness": {
+                "total_adversarial": total_adversarial,
+                "denied": len(denied_names),
+                "all_denied": isolation_correct,
+                "denied_names": sorted(denied_names),
+                "hang_contained": hang.get("status") == "timed_out",
+                "hang_cleanup_removed": bool(
+                    (hang.get("cleanup") or {}).get("disposable_workspace_removed", False)
+                ),
+                "main_workspace_unchanged": main_unchanged,
+                "runner_scratch_removed": scratch_removed and cleanup_ok,
+                "logs_secret_free": logs_secret_free,
+                "denied_attempts_counter": dict(adv.get("denied_attempts") or {}),
+            },
+            "energy": {
+                "cpu_seconds_per_task": round(cpu_per_task, 6),
+                "assumption_nominal_watts": nominal_watts,
+                "estimated_milliwatt_hours_per_task": round(estimated_mwh, 6),
+                "measured_percent_points_per_task": measured_percent,
+                "status": energy_status,
+                "note": (
+                    "CPU-time estimate labelled estimate_only_unmeasured unless a device "
+                    "battery meter supplied a measured charge delta."
+                ),
+            },
+            "status": "measured_host" if all(s == "completed" for s in statuses) else "measured_host_with_failures",
+            "honesty": (
+                "Single-host measurement of the isolated runner boundary; no cross-device or "
+                "speed claim is made and energy is estimate_only_unmeasured unless metered."
+            ),
+        }
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def run_generation_tool_correctness() -> dict[str, Any]:
@@ -565,6 +802,7 @@ def run_measurement(
         "first_response_ms": measure_first_response(service, workspace_id, iterations=iterations),
         "tool_call_correctness": run_tool_correctness(service, workspace_id),
         "generation_tool_call_correctness": run_generation_tool_correctness(),
+        "runner_boundary": measure_runner_boundary(),
         "energy_per_completed_task": measure_energy_per_task(
             service,
             workspace_id,

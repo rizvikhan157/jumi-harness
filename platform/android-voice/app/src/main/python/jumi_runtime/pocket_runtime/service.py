@@ -57,6 +57,7 @@ from .gitengine import (
 )
 from .importer import ImportAssessment, PocketRepoImporter
 from .index import WorkspaceIndexStore, search_index
+from .isolated_runner import infer_toolchain
 from .jobs import JobControlError, PocketJob, PocketJobRunner, PocketJobStore
 from .pacing import DeviceState, PacingDecision, ThermalPacer, parse_device_state_payload
 from .sandbox import ExecutionRequest, ExecutionResult, IsolatedWorkspaceRunner, ResourceLimits
@@ -132,6 +133,11 @@ class PocketRunReceipt:
     timed_out: bool
     network_allowed: bool = False
     limits: dict[str, float | int] = field(default_factory=dict)
+    isolation_level: str = ""
+    proposed_diffs: tuple[dict[str, Any], ...] = ()
+    cleanup_ok: bool = True
+    network_isolation: str = ""
+    denied_attempts: dict[str, int] = field(default_factory=dict)
 
 
 ClonerFn = Callable[[str, Path], None]
@@ -1500,6 +1506,10 @@ class PocketRuntimeService:
             "network_allowed": False,
             "stdout_log": "",
             "stderr_log": reason,
+            "isolation_level": "",
+            "proposed_diffs": [],
+            "proposed_patch_ids": [],
+            "denied_attempts": {},
         }
 
     def _record_task_test(self, task_id: str, reply: dict[str, Any]) -> None:
@@ -1572,19 +1582,27 @@ class PocketRuntimeService:
             status, reason = "blocked", raw.split(":", 1)[1]
         else:
             status, reason = "failed", raw
-        return {
-            "status": status,
-            "reason": reason,
-            "toolchain": plan.toolchain,
-            "command": list(plan.command),
-            "exit_code": res.exit_code,
-            "stdout_log": scrub_text(res.stdout_log, max_chars=8192),
-            "stderr_log": scrub_text(res.stderr_log, max_chars=8192),
-            "duration_seconds": float(res.duration_seconds),
-            "timed_out": bool(res.timed_out),
-            "killed_by_switch": bool(res.killed_by_switch),
-            "network_allowed": False,
-        }
+        return scrub_obj(
+            {
+                "status": status,
+                "reason": reason,
+                "toolchain": res.toolchain or plan.toolchain,
+                "command": list(plan.command),
+                "exit_code": res.exit_code,
+                "stdout_log": scrub_text(res.stdout_log, max_chars=8192),
+                "stderr_log": scrub_text(res.stderr_log, max_chars=8192),
+                "duration_seconds": float(res.duration_seconds),
+                "timed_out": bool(res.timed_out),
+                "killed_by_switch": bool(res.killed_by_switch),
+                "network_allowed": False,
+                "isolation_level": res.isolation_level,
+                "network_isolation": res.network_isolation,
+                "setup_seconds": round(float(res.setup_seconds), 4),
+                "proposed_diffs": list(res.proposed_diffs),
+                "denied_attempts": dict(res.denied_attempts),
+                "cleanup": {"disposable_workspace_removed": bool(res.cleanup_ok)},
+            }
+        )
 
     def _require_for_job(self, workspace_id: str) -> ImportAssessment:
         assessment = self._assessments.get(workspace_id)
@@ -1619,6 +1637,93 @@ class PocketRuntimeService:
             self._assessments[job.workspace_id] = approved
             return approved
         return assessment
+
+    def _record_runner_denied_egress(self, workspace_id: str, result: dict[str, Any]) -> None:
+        """Record any network attempt the runner denied in the egress ledger."""
+        denied = result.get("denied_attempts") or {}
+        count = int(denied.get("network_denied", 0) or 0) if isinstance(denied, dict) else 0
+        if "network_denied_by_runner" in str(result.get("stderr_log") or ""):
+            count = max(count, 1)
+        if count <= 0:
+            return
+        try:
+            self.egress.ledger.record(
+                destination="runner_network_attempt",
+                port=0,
+                purpose="runner_tests",
+                workspace_id=workspace_id,
+                bytes_out=0,
+                bytes_in=0,
+                allowed=False,
+                reason=f"runner_network_denied:{min(count, 99)}",
+            )
+        except Exception:  # noqa: BLE001 - ledger write must not mask the run receipt
+            pass
+
+    def _propose_runner_diffs(
+        self, workspace_id: str, job: PocketJob, result: dict[str, Any]
+    ) -> list[str]:
+        """Turn isolated-runner writes into previewed patches for the approval gate.
+
+        Nothing is written to the real workspace here: each proposal becomes a
+        persisted ``previewed`` patch and is applied only through the existing
+        ``approve_patch(user_confirmed=True)`` gate.  Added/deleted files that
+        the existing gate cannot represent stay as report-only diff proposals.
+        """
+        patch_ids: list[str] = []
+        diffs = result.get("proposed_diffs") or []
+        if not isinstance(diffs, list):
+            return patch_ids
+        for proposal in diffs[:8]:
+            if not isinstance(proposal, dict) or not proposal.get("apply_supported"):
+                continue
+            rel = str(proposal.get("relative_path") or "")
+            replacement = proposal.get("replacement")
+            if not rel or not isinstance(replacement, str):
+                continue
+            try:
+                old_sha, new_sha, diff_text = self.preview_edit(workspace_id, rel, replacement)
+            except (OSError, ValueError, KeyError, PermissionError):
+                continue
+            if old_sha != proposal.get("old_sha256") or new_sha != proposal.get("new_sha256"):
+                continue
+            patch_id = new_hex_id()
+            patch = {
+                "patch_id": patch_id,
+                "task_id": str(job.meta.get("task_id") or ""),
+                "workspace_id": workspace_id,
+                "relative_path": rel,
+                "replacement": replacement,
+                "old_sha256": old_sha,
+                "new_sha256": new_sha,
+                "diff": diff_text,
+                "explanation": "isolated runner diff proposal",
+                "plan": None,
+                "round_no": 0,
+                "kind": "runner_diff",
+                "status": "previewed",
+                "model_label": "isolated_runner",
+                "generation": {},
+                "relevant_files": [],
+                "postcondition": None,
+                "created_ts": now_ts(),
+            }
+            self.patches.save(patch_id, patch)
+            patch_ids.append(patch_id)
+        return patch_ids
+
+    def runner_isolation(self) -> dict[str, Any]:
+        """Honest per-platform isolation levels and support matrix."""
+        return IsolatedWorkspaceRunner.isolation_report()
+
+    def runner_support(self, workspace_id: str) -> dict[str, Any]:
+        assessment = self._require(workspace_id)
+        plan = discover_test_plan(assessment.workspace_path, assessment.compatibility)
+        return IsolatedWorkspaceRunner.support_matrix(
+            toolchain=plan.toolchain,
+            discovery_status=plan.status,
+            discovery_reason=plan.reason,
+        ) | {"workspace_id": workspace_id, "plan": plan.as_dict()}
 
     def _test_step_fns(self, job_id: str) -> dict[str, Callable[[PocketJob], Any]]:
         def discover(job: PocketJob) -> dict[str, Any]:
@@ -1658,9 +1763,14 @@ class PocketRuntimeService:
                     allow_network=False,
                     requires_dependency_download=False,
                     limits=limits,
+                    toolchain=plan.toolchain,
                 )
             )
             result = self._normalize_execution(res, plan)
+            self._record_runner_denied_egress(job.workspace_id, result)
+            result["proposed_patch_ids"] = self._propose_runner_diffs(
+                job.workspace_id, job, result
+            )
             receipt = write_receipt(
                 self._test_state_root,
                 job.job_id,
@@ -1699,6 +1809,12 @@ class PocketRuntimeService:
             "network_allowed": False,
             "stdout_log": "",
             "stderr_log": "",
+            "isolation_level": "",
+            "network_isolation": "",
+            "setup_seconds": 0.0,
+            "proposed_diffs": [],
+            "proposed_patch_ids": [],
+            "denied_attempts": {},
         }
         receipt = (job.step_results.get("run") or {}).get("receipt") or {}
         if job.state == "paused":
@@ -1718,6 +1834,13 @@ class PocketRuntimeService:
                             "timed_out",
                             "stdout_log",
                             "stderr_log",
+                            "isolation_level",
+                            "network_isolation",
+                            "setup_seconds",
+                            "proposed_diffs",
+                            "proposed_patch_ids",
+                            "denied_attempts",
+                            "cleanup",
                         )
                     }
                 ),
@@ -1791,6 +1914,7 @@ class PocketRuntimeService:
         if action == "pause":
             final = self.jobs.request_pause(job.job_id)
         elif action == "stop":
+            self.runner.cancel_active()
             final = self.jobs.request_stop(job.job_id)
         elif action == "take_control":
             final = self.jobs.take_control(job.job_id)
@@ -2011,7 +2135,12 @@ class PocketRuntimeService:
                 requires_dependency_download=requires_dependency_download,
                 dependency_download_approved=assessment.dependency_download_approved,
                 limits=effective_limits,
+                toolchain=infer_toolchain(command),
             )
+        )
+        self._record_runner_denied_egress(
+            workspace_id,
+            {"denied_attempts": res.denied_attempts, "stderr_log": res.stderr_log},
         )
         return PocketRunReceipt(
             workspace_id=workspace_id,
@@ -2028,6 +2157,11 @@ class PocketRuntimeService:
                 "max_memory_mb": effective_limits.max_memory_mb,
                 "max_wall_seconds": effective_limits.max_wall_seconds,
             },
+            isolation_level=res.isolation_level,
+            proposed_diffs=tuple(res.proposed_diffs),
+            cleanup_ok=res.cleanup_ok,
+            network_isolation=res.network_isolation,
+            denied_attempts=dict(res.denied_attempts),
         )
 
     def kill_workspace(self) -> None:

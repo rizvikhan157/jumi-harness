@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
+import dev.jumi.voice.pocketruntime.PocketIsolatedRunnerClient
 import java.io.File
 
 /**
@@ -189,6 +190,21 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Android fast-action dispatcher unavailable; actions stay blocked", t)
+        }
+        // Isolated runner boundary: Python never runs untrusted project tests in
+        // this process. It routes through PocketIsolatedRunnerClient to the
+        // android:isolatedProcess=true service (unique isolated UID, no
+        // permissions, no INTERNET, no app-private storage access).
+        try {
+            val installed = mod.callAttr(
+                "install_android_isolated_runner",
+                PocketIsolatedRunnerClient(context.applicationContext),
+            )
+            if (!installed.toString().equals("true", ignoreCase = true)) {
+                Log.w(TAG, "Android isolated runner boundary not accepted; tests stay blocked")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Android isolated runner boundary unavailable; tests stay blocked", t)
         }
         // Slice 109: restore the owner search template (best
         // effort, separately caught; an invalid stored template

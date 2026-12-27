@@ -23,6 +23,18 @@ from .gitengine import (
 )
 from .importer import ImportAssessment, PocketRepoImporter
 from .index import WorkspaceIndexStore, build_index, search_index
+from .isolated_runner import (
+    ANDROID_ISOLATION_LEVEL,
+    ANDROID_UNAVAILABLE_REASON,
+    HOST_ISOLATION_LEVEL,
+    clear_android_isolated_runner,
+    execute_android_isolated,
+    execute_host_isolated,
+    install_android_isolated_runner,
+    isolation_report,
+    runner_support_matrix,
+    validate_runner_request,
+)
 from .jobs import PocketJob, PocketJobRunner, PocketJobStore
 from .pacing import DeviceState, PacingDecision, ThermalPacer
 from .sandbox import (
@@ -36,6 +48,9 @@ from .security_report import RiskFinding, RiskSeverity, SecurityRiskReport, scan
 from .tool_schema import PocketToolExecutor, TOOL_SPECS, ToolOutcome, validate_tool_call
 
 __all__ = [
+    "ANDROID_ISOLATION_LEVEL",
+    "ANDROID_UNAVAILABLE_REASON",
+    "HOST_ISOLATION_LEVEL",
     "CloneCancelled",
     "CloneSpec",
     "CompatibilityReport",
@@ -80,10 +95,17 @@ __all__ = [
     "WorkspaceIndexStore",
     "build_index",
     "classify_repository",
+    "clear_android_isolated_runner",
     "discover_test_plan",
+    "execute_android_isolated",
+    "execute_host_isolated",
+    "install_android_isolated_runner",
+    "isolation_report",
+    "runner_support_matrix",
     "scan_repository_security",
     "search_index",
     "select_relevant_files",
+    "validate_runner_request",
     "validate_tool_call",
     "workspace_fingerprint",
 ]

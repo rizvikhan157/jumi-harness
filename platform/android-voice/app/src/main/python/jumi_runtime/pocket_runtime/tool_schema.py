@@ -210,6 +210,20 @@ def _validate(call: Any, specs: dict[str, dict[str, ArgSpec]]) -> ToolCallVerdic
     return ToolCallVerdict(True, tool, "ok", normalized)
 
 
+def validate_strict_arguments(
+    args: Any, specs: dict[str, ArgSpec]
+) -> tuple[bool, str, dict[str, Any]]:
+    """Validate a flat argument map against ArgSpecs with the same strict rules.
+
+    Reuses the exact tool-call validator (unknown keys, missing required,
+    strict types - bool is never an int - patterns, enums, ranges) for
+    internal contracts that are not model tool calls, such as the isolated
+    runner request.
+    """
+    verdict = _validate({"tool": "strict", "arguments": args}, {"strict": specs})
+    return verdict.ok, verdict.reason, (dict(verdict.args) if verdict.ok else {})
+
+
 def validate_tool_call(call: Any) -> ToolCallVerdict:
     return _validate(call, TOOL_SPECS)
 

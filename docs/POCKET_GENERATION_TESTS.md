@@ -50,8 +50,23 @@ Flow for a compatible cloned project:
 ## Permission gate invariants
 
 - No arbitrary shell: test commands are discovered from allowlisted toolchains
-  and executed as argument arrays through `IsolatedWorkspaceRunner`, never via
-  a shell.
+  and executed as argument arrays through `IsolatedWorkspaceRunner` and the
+  strict runner contract in `docs/ISOLATED_RUNNER.md`, never via a shell.
+- Each run executes on a disposable COPY owned by the runner; the real cloned
+  workspace is never written. Runner writes return only as diff proposals and
+  apply in Jumi only through the existing `approve_patch(user_confirmed=True)`
+  approval gate. Cleanup removes the disposable copy and runner scratch on
+  finish/cancel/timeout/kill.
+- Host/CI runner isolation level:
+  `host_ci_separate_process_disposable_copy_rlimit_env_scrub_interpreter_audit`
+  (separate process, rlimits, sanitized env, interpreter audit confinement,
+  network namespace when available; NOT a kernel namespace/VM sandbox).
+- Android runner isolation level:
+  `android_isolated_process_service_no_permissions_no_app_private_access`
+  (an `android:isolatedProcess="true"` service under a unique isolated UID with
+  no permissions/INTERNET and no app-private storage; data crosses only via
+  Binder + `ParcelFileDescriptor`). Toolchains it cannot genuinely host stay
+  BLOCKED with the exact reason.
 - Applying an edit resets the project's run approval (existing security
   invariant). Running tests after any edit therefore requires a new explicit
   approval; the edit approval alone never starts code execution.
@@ -69,12 +84,12 @@ Flow for a compatible cloned project:
 
 | Project type (classifier) | Discovery result | Execution |
 | --- | --- | --- |
-| Python (tests present) | ready: `python_unittest` (`-m unittest discover`) or `python_pytest` when pytest is installed and configured | runs under the isolated runner contract with wall/CPU/memory limits and log cap |
-| Node (`package.json` with allowlisted `node --test ...` or `node <file>.js`, or node test files) | ready: `node_test` | runs `node` directly (no shell); scripts containing shell metacharacters are BLOCKED |
+| Python (tests present) | ready: `python_unittest` (`-m unittest discover`) or `python_pytest` when pytest is installed and configured | runs under the isolated runner contract on a disposable copy with wall/CPU/memory limits and log cap; writes return as diff proposals only |
+| Node (`package.json` with allowlisted `node --test ...` or `node <file>.js`, or node test files) | ready: `node_test` | runs `node` directly (no shell) under the Node permission model + `--test-isolation=none` + network guard when supported, else BLOCKED `runner_confinement_unavailable:node_*`; scripts containing shell metacharacters are BLOCKED |
 | Static web | BLOCKED `no_supported_tests:static_web` | never executed |
 | Python/Node without recognised test files | BLOCKED `no_supported_tests:<lang>` | never executed |
 | Android Gradle, Docker, Windows, GPU/ML, unknown | BLOCKED `unsupported_toolchain:<category>` | never executed |
-| Any project with tests, on Android (current build) | quarantine gate closed | BLOCKED `blocked_android_no_kernel_isolated_runner` — the kernel-isolated runner for untrusted repo code is the next item and is **not** claimed or bypassed here |
+| Any project with tests, on Android | routed through the `android:isolatedProcess` service (`android_isolated_process_service_no_permissions_no_app_private_access`) | Android runs only toolchains the isolated process genuinely hosts; Python depends on that isolated Python runtime, Node is not bundled -> BLOCKED `android_isolated_toolchain_unavailable:node_test`; no boundary installed -> BLOCKED `android_isolated_runner_unavailable`; no writable isolated storage -> BLOCKED `android_isolated_runner_no_writable_storage`. Never executed in Jumi's main process and never a fake pass. |
 
 Timeout (`timeout_seconds`, 1–120, default 60) yields `timed_out` with the kill
 receipt; non-zero exit yields `failed`; a supported run that exits 0 yields
@@ -93,7 +108,12 @@ receipt; non-zero exit yields `failed`; a supported run that exits 0 yields
   test-job duration and charge/energy **per completed task**. Energy is labelled
   `estimate_only_unmeasured` unless a device battery meter supplied measured
   values (`measured_host_meter`). `run_measurement` now includes
-  `generation_tool_call_correctness` and `task_loop`.
+  `generation_tool_call_correctness`, `task_loop` and `runner_boundary`.
+- `measure_runner_boundary` (see `docs/ISOLATED_RUNNER.md`): runner spawn
+  overhead, run duration, contract schema correctness, adversarial isolation
+  correctness (all attacks denied, hang contained, main workspace unchanged,
+  scratch removed, logs secret-free) and per-task energy labelled
+  `estimate_only_unmeasured` unless metered.
 
 No cross-device comparison claim is made from any of these numbers.
 

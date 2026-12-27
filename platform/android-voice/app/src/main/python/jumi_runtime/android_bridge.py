@@ -130,6 +130,11 @@ from .hardware_bridge import LocalHardwareBridge as _LocalHardwareBridge
 from .seo_audit import SeoAuditor as _SeoAuditor
 from .seo_audit import UNVERIFIABLE as _SEO_UNVERIFIABLE
 from .agent_roster import AgentRosterService
+from .pocket_runtime.isolated_runner import (
+    clear_android_isolated_runner as _clear_android_isolated_runner,
+    install_android_isolated_runner as _install_android_isolated_runner,
+    isolation_report as _pocket_isolation_report,
+)
 from .agent_team import AgentTeamService
 from .specialist_scope import SpecialistScopeRegistry
 from .iteration_budget import IterationBudget
@@ -5877,6 +5882,12 @@ def pocket_run_tests(workspace_id, timeout_seconds="", agent_id=""):
                     "toolchain": str(reply.get("toolchain") or ""),
                     "blocked": bool(reply.get("blocked", False)),
                     "job_state": str(reply.get("job_state") or ""),
+                    "isolation_level": str(reply.get("isolation_level") or ""),
+                    "network_isolation": str(reply.get("network_isolation") or ""),
+                    "cleanup": reply.get("cleanup") or {},
+                    "proposed_patch_ids": list(reply.get("proposed_patch_ids") or []),
+                    "proposed_diffs_count": len(reply.get("proposed_diffs") or []),
+                    "denied_attempts": dict(reply.get("denied_attempts") or {}),
                 }
             ),
             "state_text": json.dumps(scrub_obj(reply)),
@@ -5904,7 +5915,12 @@ def pocket_test_control(workspace_id, action, job_id=""):
             "test_status": str(test.get("status") or ""),
             "job_id": str(job.get("job_id") or ""),
             "files_json": json.dumps(
-                {"job_state": str(job.get("state") or ""), "pause_reason": str(job.get("pause_reason") or "")}
+                {
+                    "job_state": str(job.get("state") or ""),
+                    "pause_reason": str(job.get("pause_reason") or ""),
+                    "isolation_level": str(test.get("isolation_level") or ""),
+                    "proposed_patch_ids": list(test.get("proposed_patch_ids") or []),
+                }
             ),
             "state_text": json.dumps(scrub_obj({"job": job, "test": test})),
         }
@@ -5959,6 +5975,53 @@ def pocket_generation_status():
             "reason": "",
             "status": "available" if status.get("available") else str(status.get("reason") or "unavailable"),
             "state_text": json.dumps(_pocket_scrub()(status)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def install_android_isolated_runner(bridge):
+    """Register the Kotlin isolatedProcess runner client (host-invoked only)."""
+    try:
+        if bridge is None:
+            return False
+        hub = _ensure_hub()
+        return bool(_install_android_isolated_runner(bridge, hub.pocket.root))
+    except Exception:  # noqa: BLE001 - missing boundary fails closed
+        return False
+
+
+def clear_android_isolated_runner():
+    _clear_android_isolated_runner()
+    return True
+
+
+def pocket_runner_isolation():
+    """Report host/CI vs Android isolation levels truthfully."""
+    try:
+        report = _pocket_scrub()(_pocket_isolation_report())
+        return {
+            "ok": True,
+            "reason": "",
+            "status": str(
+                ((report.get("platforms") or {}).get("android") or {}).get("isolation_level") or ""
+            ),
+            "state_text": json.dumps(report),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_runner_support(workspace_id):
+    """Per-project honest support matrix (what runs, what stays BLOCKED)."""
+    try:
+        matrix = _ensure_hub().pocket.runner_support(str(workspace_id or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "status": str(matrix.get("status") or ""),
+            "files_json": json.dumps(_pocket_scrub()(matrix)),
+            "state_text": json.dumps(_pocket_scrub()(matrix)),
         }
     except Exception as exc:  # noqa: BLE001
         return _hub_fail(_pocket_error_code(exc))

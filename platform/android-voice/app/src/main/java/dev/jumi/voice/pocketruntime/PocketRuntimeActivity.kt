@@ -28,7 +28,30 @@ import java.util.concurrent.Executors
 class PocketRuntimeActivity : Activity() {
 
     private val controller = PocketRuntimeUiController()
-    private val executor = Executors.newSingleThreadExecutor()
+    // Two threads so the kill switch / stop button can act while a test job is
+    // still inside the isolated runner on the other thread.
+    private val executor = Executors.newFixedThreadPool(2)
+
+    private fun stateField(json: String, key: String): String {
+        if (json.isBlank()) return ""
+        return try {
+            JSONObject(json).optString(key, "")
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
+    private fun runnerIsolationOf(stateText: String): String {
+        val direct = stateField(stateText, "isolation_level")
+        if (direct.isNotBlank()) return direct
+        return try {
+            val obj = JSONObject(stateText)
+            val test = obj.optJSONObject("test")
+            test?.optString("isolation_level", "") ?: ""
+        } catch (t: Throwable) {
+            ""
+        }
+    }
 
     private fun pocketTransport(): JumiCoreBridge.PocketTransport? =
         JumiRuntime.install(applicationContext) as? JumiCoreBridge.PocketTransport
@@ -357,7 +380,8 @@ class PocketRuntimeActivity : Activity() {
                 return@setOnClickListener
             }
             val pacingInput = readDevicePacingInput()
-            receiptText.text = "Running project tests in a background job..."
+            controller.onRunnerState("running", controller.runnerIsolationLevel, "isolated runner")
+            receiptText.text = "Runner: running | ${controller.runnerIsolationLevel}\nRunning project tests in a background job..."
             executor.execute {
                 transport.pocketDeviceState(
                     pacingInput.thermalStatus,
@@ -371,7 +395,8 @@ class PocketRuntimeActivity : Activity() {
                 )
                 if (!approved.ok) {
                     runOnUiThread {
-                        receiptText.text = "Blocked: ${approved.reason.ifBlank { approved.blockReason }}"
+                        controller.onRunnerState("stopped", controller.runnerIsolationLevel, "blocked")
+                        receiptText.text = "Runner: stopped | Blocked: ${approved.reason.ifBlank { approved.blockReason }}"
                     }
                     return@execute
                 }
@@ -379,8 +404,21 @@ class PocketRuntimeActivity : Activity() {
                 runOnUiThread {
                     if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
                     val status = reply.testStatus.ifBlank { reply.status }.ifBlank { reply.reason }
+                    val isolation = runnerIsolationOf(reply.stateText)
+                    val jobState = stateField(reply.filesJson, "job_state")
+                    val visible = when {
+                        status == "paused" -> "paused"
+                        reply.timedOut -> "stopped"
+                        status == "blocked" -> "stopped"
+                        else -> "stopped"
+                    }
+                    controller.onRunnerState(
+                        visible,
+                        isolation,
+                        if (jobState.isNotBlank()) "job $jobState" else status,
+                    )
                     receiptText.text =
-                        "Tests: $status | exit=${reply.exitCode} | ${reply.durationSeconds}s\n" +
+                        "${controller.runnerBadge()}\nTests: $status | exit=${reply.exitCode} | ${reply.durationSeconds}s\n" +
                             reply.stdoutLog + "\n" + reply.stderrLog
                 }
             }
@@ -437,13 +475,15 @@ class PocketRuntimeActivity : Activity() {
                 receiptText.text = "Pocket Runtime transport unavailable."
                 return@setOnClickListener
             }
+            controller.onRunnerState("stopped", controller.runnerIsolationLevel, "stop requested")
             executor.execute {
                 val reply = transport.pocketTestControl(wid, "stop", "")
                 runOnUiThread {
+                    controller.onRunnerState("stopped", controller.runnerIsolationLevel, "stopped")
                     receiptText.text = if (reply.ok) {
-                        "Tests: ${reply.testStatus.ifBlank { "stopped" }}"
+                        "${controller.runnerBadge()}\nTests: ${reply.testStatus.ifBlank { "stopped" }}"
                     } else {
-                        "Blocked: ${reply.reason}"
+                        "Runner: stopped | Blocked: ${reply.reason}"
                     }
                 }
             }
@@ -516,13 +556,14 @@ class PocketRuntimeActivity : Activity() {
 
         stopBtn.setOnClickListener {
             val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            controller.onRunnerState("stopped", controller.runnerIsolationLevel, "kill switch")
             val hook = onStopRequested
             if (hook != null) {
                 hook(wid)
             } else {
                 executor.execute { pocketTransport()?.pocketStop() }
             }
-            receiptText.text = "Kill switch sent for workspace $wid."
+            receiptText.text = "Kill switch sent for workspace $wid. Runner: stopped | ${controller.runnerIsolationLevel}"
         }
 
         gitLogBtn.setOnClickListener {
@@ -582,10 +623,18 @@ class PocketRuntimeActivity : Activity() {
                         )
                         val reply = transport.pocketJobControl(wid, action)
                         runOnUiThread {
+                            val jobState = stateField(reply.stateText, "state")
+                            val isolation = stateField(reply.stateText, "isolation_level")
+                            val visible = when {
+                                action == "pause" || jobState == "paused" -> "paused"
+                                action == "resume" -> "running"
+                                else -> "stopped"
+                            }
+                            controller.onRunnerState(visible, isolation, "job ${reply.status.ifBlank { jobState }}")
                             receiptText.text = if (reply.ok) {
-                                "Job ${reply.status.ifBlank { "ok" }} (${reply.jobId})\n${reply.stateText}"
+                                "${controller.runnerBadge()}\nJob ${reply.status.ifBlank { "ok" }} (${reply.jobId})\n${reply.stateText}"
                             } else {
-                                "Blocked: ${reply.reason}"
+                                "Runner: ${controller.runnerState} | Blocked: ${reply.reason}"
                             }
                         }
                     }
@@ -617,7 +666,10 @@ class PocketRuntimeActivity : Activity() {
         if (s.pacingState.isNotBlank()) appendLine("Pacing: ${s.pacingState}")
         appendLine("Network: ${s.networkPolicy} | outbound attempts recorded in egress ledger")
         appendLine("Personal memory: ${s.personalMemoryAccess} | Credentials: ${s.credentialsAccess}")
-        appendLine("Phone execution: blocked until a real kernel-isolated runner is available.")
+        appendLine(
+            "Phone execution: isolatedProcess runner boundary (unique UID, no permissions, no app-private access); " +
+                "toolchains it cannot host stay blocked with the exact reason.",
+        )
         if (s.blockReason.isNotBlank()) appendLine("Status: ${s.blockReason}")
     }
 

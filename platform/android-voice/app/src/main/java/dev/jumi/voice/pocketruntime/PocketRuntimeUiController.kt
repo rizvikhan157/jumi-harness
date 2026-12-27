@@ -64,6 +64,32 @@ class PocketRuntimeUiController {
     var lastRun: PocketRunUiState? = null
         private set
 
+    // Visible isolated-runner state (stopped / running / paused / blocked).
+    var runnerState: String = "stopped"
+        private set
+
+    var runnerIsolationLevel: String = ""
+        private set
+
+    var runnerDetail: String = ""
+        private set
+
+    fun onRunnerState(state: String, isolationLevel: String = "", detail: String = "") {
+        runnerState = state.ifBlank { "stopped" }
+        if (isolationLevel.isNotBlank()) runnerIsolationLevel = isolationLevel
+        runnerDetail = detail
+    }
+
+    fun runnerBadge(): String {
+        val isolation = if (runnerIsolationLevel.isBlank()) {
+            "isolation: not reported"
+        } else {
+            "isolation: $runnerIsolationLevel"
+        }
+        val detailSuffix = if (runnerDetail.isBlank()) "" else " ($runnerDetail)"
+        return "Runner: $runnerState | $isolation$detailSuffix"
+    }
+
     fun validateHttpsRepoLink(raw: String): Pair<Boolean, String> {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return false to "Repository link must not be empty."

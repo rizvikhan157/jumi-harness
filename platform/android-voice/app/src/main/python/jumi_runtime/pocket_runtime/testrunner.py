@@ -9,9 +9,11 @@ Only toolchains Jumi explicitly understands are ever run:
 Anything else -- Android Gradle, Docker, Windows, GPU/ML, unknown repos, a
 project with no recognised tests, or a package.json script containing shell
 metacharacters -- is BLOCKED with the exact reason.  Discovery runs ordinary
-code; execution still goes through the existing permission gate and the
-``IsolatedWorkspaceRunner`` contract (which fails closed on Android until the
-isolated runner item lands).
+code; execution goes through the existing permission gate and the
+``IsolatedWorkspaceRunner`` boundary (see ``isolated_runner.py``: host/CI runs a
+separate process on a disposable copy; Android routes to the
+``isolatedProcess`` service and fails closed with the exact reason if that
+boundary or a toolchain is genuinely unavailable).
 """
 
 from __future__ import annotations
