@@ -149,10 +149,14 @@ class FakeGitTransport:
         data = resp.stdout
         if self.on_post is not None:
             self.on_post(data)
-        if self.corrupt_pack and len(data) > 64:
-            buf = bytearray(data)
-            buf[-40] ^= 0xFF  # inside the side-band pack payload, before the flush pkt
-            data = bytes(buf)
+        if self.corrupt_pack:
+            # Flip a byte inside the first side-band channel-1 (pack) packet so
+            # the pack body itself is corrupt regardless of git's progress framing.
+            idx = data.find(b"\x01PACK")
+            if idx >= 0 and idx + 12 < len(data):
+                buf = bytearray(data)
+                buf[idx + 12] ^= 0xFF
+                data = bytes(buf)
         return 200, {}, data
 
 
