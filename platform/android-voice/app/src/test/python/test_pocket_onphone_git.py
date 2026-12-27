@@ -799,6 +799,16 @@ class TestPocketJobsPacingEgress(unittest.TestCase):
         self.assertEqual(energy["status"], "estimate_only_unmeasured")
         self.assertIsNone(energy["measured_percent_points_per_task"])
         self.assertGreaterEqual(energy["estimated_milliwatt_hours_per_task"], 0)
+        # Generation/test-loop measurement extensions (blocked honestly with no model).
+        gen_schema = report["generation_tool_call_correctness"]
+        self.assertEqual(gen_schema["total"], 12)
+        self.assertEqual(gen_schema["correctness_rate"], 1.0)
+        task_loop = report["task_loop"]
+        self.assertEqual(task_loop["status"], "estimate_only_unmeasured")
+        self.assertIsNone(task_loop["measured_percent_points_per_task"])
+        self.assertEqual(task_loop["generation_latency"]["status"], "blocked")
+        self.assertEqual(task_loop["generation_latency"]["reason"], "generation_unavailable")
+        self.assertEqual(task_loop["test_job"]["status"], "blocked")
         self.assertEqual(report["honesty"], HONESTY_NOTE)
         self.assertIn("not a cross-device comparison", HONESTY_NOTE)
         serialized = json.dumps(report)

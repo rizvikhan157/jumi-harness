@@ -1,6 +1,15 @@
 """Jumi Pocket Runtime — compatibility classification, security scan, import, and isolated execution contract."""
 
 from .classifier import CompatibilityReport, RepoCategory, SupportLevel, classify_repository
+from .codeloop import (
+    GenerationFailed,
+    GenerationSlot,
+    GenerationUnavailable,
+    PatchStore,
+    TaskStore,
+    select_relevant_files,
+)
+from .testrunner import TestPlan, discover_test_plan, workspace_fingerprint
 from .egress import EgressDenied, EgressLedger, EgressPolicy, NetworkGrant
 from .fastpath import FastPathDispatcher, FastPathResult
 from .gitengine import (
@@ -39,6 +48,9 @@ __all__ = [
     "FastPathDispatcher",
     "FastPathResult",
     "FetchPlan",
+    "GenerationFailed",
+    "GenerationSlot",
+    "GenerationUnavailable",
     "GitCredential",
     "GitError",
     "GitHttpClient",
@@ -48,6 +60,7 @@ __all__ = [
     "NetworkGrant",
     "PROOT_SECURITY_WARNING",
     "PacingDecision",
+    "PatchStore",
     "PocketJob",
     "PocketJobRunner",
     "PocketJobStore",
@@ -60,12 +73,17 @@ __all__ = [
     "SecurityRiskReport",
     "SupportLevel",
     "TOOL_SPECS",
+    "TaskStore",
+    "TestPlan",
     "ThermalPacer",
     "ToolOutcome",
     "WorkspaceIndexStore",
     "build_index",
     "classify_repository",
+    "discover_test_plan",
     "scan_repository_security",
     "search_index",
+    "select_relevant_files",
     "validate_tool_call",
+    "workspace_fingerprint",
 ]

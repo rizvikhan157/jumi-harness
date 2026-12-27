@@ -194,6 +194,7 @@ class JumiHub:
         seo_auditor: SeoAuditor | None = None,
         personal_rules_store: PersonalRulesStore | None = None,
         hardware_bridge: LocalHardwareBridge | None = None,
+        generator_provider: Any = None,
     ) -> None:
         self.root = app_private_root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -233,6 +234,7 @@ class JumiHub:
             self.pocket = PocketRuntimeService(
                 self.root / "pocket_workspaces",
                 cloner=self.transport.fetch_and_extract,
+                generator=generator_provider,
             )
         else:
             # Real Git clone is the default; the archive snapshot transport is
@@ -240,6 +242,7 @@ class JumiHub:
             self.pocket = PocketRuntimeService(
                 self.root / "pocket_workspaces",
                 fallback_cloner=self.transport.fetch_and_extract,
+                generator=generator_provider,
             )
 
     def master_revoke_all(self) -> dict[str, Any]:

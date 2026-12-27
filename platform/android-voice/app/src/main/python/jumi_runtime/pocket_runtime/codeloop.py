@@ -1,0 +1,450 @@
+"""Code-generation loop seams for Pocket Runtime.
+
+This module does not create a second model system: it reuses the seated
+``JumiModel`` proposal seam (``model.py`` / ``on_device_llm.py``) and the
+strict tool-schema validator (``tool_schema.py``).  The generation model can
+only emit the four ``GENERATION_TOOL_SPECS`` calls; there is no apply tool.
+A model that answers with anything else, or with an invalid tool call, is
+rejected and counted fail-closed.  No model installed -> generation is
+unavailable, never faked.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from .tool_schema import (
+    GENERATION_TOOL_DOCS,
+    GENERATION_TOOL_SPECS,
+    PocketToolExecutor,
+    ToolCallVerdict,
+    validate_generation_tool_call,
+)
+
+MAX_MODEL_CALLS = 6
+MAX_EXTRA_READS = 2
+MAX_CONTEXT_FILES = 8
+MAX_FILE_CHARS = 8000
+MAX_INSTRUCTION_CHARS = 2000
+MAX_FAILURE_CONTEXT_CHARS = 4000
+_ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
+
+
+class GenerationUnavailable(RuntimeError):
+    """No generation slot is loaded/configured; the loop fails closed."""
+
+    def __init__(self, reason: str = "generation_unavailable") -> None:
+        super().__init__(reason)
+        self.code = reason
+
+
+class GenerationFailed(RuntimeError):
+    """The configured model did not produce an applicable patch."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.code = reason
+
+
+@dataclass(frozen=True)
+class RelevantFile:
+    relative_path: str
+    content: str
+    sha256: str
+    symbols: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "relative_path": self.relative_path,
+            "sha256": self.sha256,
+            "characters": len(self.content),
+            "symbols": list(self.symbols),
+        }
+
+
+def _instruction_tokens(instruction: str) -> list[str]:
+    raw = (instruction or "").lower()
+    tokens = [tok for tok in re.findall(r"[a-z0-9_]{3,}", raw) if tok not in {"the", "and", "for", "with", "this", "that", "please", "file"}]
+    seen: list[str] = []
+    for tok in tokens:
+        if tok not in seen:
+            seen.append(tok)
+    return seen[:12]
+
+
+def select_relevant_files(
+    index: dict[str, Any],
+    instruction: str,
+    read_fn: Callable[[str], tuple[str, str]],
+    *,
+    max_files: int = 4,
+) -> list[RelevantFile]:
+    """Pick files from the project index first, then read them confined."""
+    cap = max(1, min(int(max_files), MAX_CONTEXT_FILES))
+    paths = [str(p) for p in index.get("paths", []) if isinstance(p, str)]
+    if not paths:
+        return []
+    symbols_by_path: dict[str, list[str]] = {}
+    for sym in index.get("symbols", []):
+        if isinstance(sym, dict) and isinstance(sym.get("path"), str):
+            symbols_by_path.setdefault(sym["path"], []).append(str(sym.get("name") or ""))
+    tokens = _instruction_tokens(instruction)
+    entry_paths = {
+        str(entry.get("path") or "")
+        for entry in index.get("entry_points", [])
+        if isinstance(entry, dict)
+    }
+    scored: list[tuple[int, str]] = []
+    for path in paths:
+        lower = path.lower()
+        score = 0
+        for tok in tokens:
+            if tok in lower:
+                score += 3
+            if any(tok in name.lower() for name in symbols_by_path.get(path, [])):
+                score += 4
+        if path in entry_paths:
+            score += 1
+        if lower.endswith("readme.md") or lower.endswith("readme.txt"):
+            score += 1
+        scored.append((score, path))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    chosen: list[str] = []
+    # Keep at least one index-chosen path; if the instruction had no token
+    # hits (e.g. Bangla text) fall back to the top index entries/README.
+    for score, path in scored:
+        if len(chosen) >= cap:
+            break
+        if score > 0 or not chosen or len(chosen) < min(cap, 2):
+            chosen.append(path)
+    out: list[RelevantFile] = []
+    for rel in chosen:
+        try:
+            content, digest = read_fn(rel)
+        except (OSError, ValueError):
+            continue
+        if len(content) > MAX_FILE_CHARS:
+            content = content[:MAX_FILE_CHARS]
+        syms = tuple(n for n in symbols_by_path.get(rel, []) if n)[:40]
+        out.append(RelevantFile(relative_path=rel, content=content, sha256=digest, symbols=syms))
+        if len(out) >= cap:
+            break
+    return out
+
+
+def parse_model_proposal(proposal: Any) -> tuple[dict[str, Any] | None, str]:
+    """Convert a model Proposal into a raw tool-call dict (not yet validated)."""
+    if proposal is None:
+        return None, "empty_proposal"
+    kind = str(getattr(proposal, "kind", "") or "")
+    if kind == "tool":
+        return {
+            "tool": getattr(proposal, "tool", ""),
+            "arguments": dict(getattr(proposal, "args", {}) or {}),
+        }, "ok"
+    if kind == "answer":
+        text = str(getattr(proposal, "answer", "") or "").strip()
+        if not text:
+            return None, "empty_proposal"
+        if len(text) > 64 * 1024:
+            return None, "proposal_too_large"
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return None, "generation_not_json_tool_call"
+        if not isinstance(parsed, dict):
+            return None, "tool_call_not_object"
+        if set(parsed) - {"tool", "arguments"}:
+            return None, "unknown_call_field"
+        if "arguments" not in parsed:
+            parsed = {"tool": parsed.get("tool"), "arguments": {}}
+        if not isinstance(parsed.get("arguments"), dict):
+            return None, "arguments_not_object"
+        return parsed, "ok"
+    return None, "unsupported_proposal_kind"
+
+
+def build_prompt(
+    *,
+    workspace_id: str,
+    instruction: str,
+    index_summary: dict[str, Any],
+    relevant_files: list[RelevantFile],
+    extra_reads: list[RelevantFile] | None = None,
+    plan: dict[str, Any] | None = None,
+    failure_context: str = "",
+    round_no: int = 0,
+) -> str:
+    languages = ", ".join(f"{k}:{v}" for k, v in list((index_summary.get("languages") or {}).items())[:8])
+    entry_points = [str(e.get("path") or "") for e in (index_summary.get("entry_points") or [])[:8] if isinstance(e, dict)]
+    lines = [
+        "You are the Pocket Runtime code patch generator for one confined repository workspace.",
+        "Reply with exactly ONE JSON object and nothing else, in the form",
+        '{"tool": "<name>", "arguments": {...}}.',
+        "Allowed tools: pocket_gen_plan, pocket_gen_read_file, pocket_gen_propose_edit, pocket_gen_answer.",
+        "You cannot apply edits; your proposal becomes a diff preview that the user must approve.",
+        f"Workspace: {workspace_id}",
+        f"Instruction: {instruction}",
+        f"Project languages: {languages}",
+        f"Entry points: {', '.join(p for p in entry_points if p)}",
+    ]
+    if plan:
+        lines.append(f"Plan so far: {str(plan.get('summary') or '')}")
+    if round_no > 0:
+        lines.append("This is ONE bounded fix round after a failing test run. Keep the patch narrow.")
+    if failure_context:
+        lines.append("Real test failure output (redacted, bounded):")
+        lines.append(failure_context[:MAX_FAILURE_CONTEXT_CHARS])
+    lines.append("Relevant files already read from the project index:")
+    seen: set[str] = set()
+    for item in [*relevant_files, *(extra_reads or [])]:
+        if item.relative_path in seen:
+            continue
+        seen.add(item.relative_path)
+        lines.append(f"--- FILE {item.relative_path} (sha256 {item.sha256[:12]}) ---")
+        lines.append(item.content)
+    lines.append("--- END FILES ---")
+    lines.append(
+        "Now reply with one JSON tool call. Use pocket_gen_plan and pocket_gen_read_file first if needed, "
+        "then pocket_gen_propose_edit with relative_path and the complete replacement file content."
+    )
+    return "\n".join(lines)
+
+
+class GenerationSlot:
+    """Resolves the seated model seam and reports honest availability."""
+
+    def __init__(self, provider: Any = None) -> None:
+        self._provider = provider
+
+    def resolve(self) -> Any:
+        provider = self._provider
+        if provider is None:
+            return None
+        if not hasattr(provider, "propose") and callable(provider):
+            try:
+                provider = provider()
+            except Exception:  # noqa: BLE001 - provider faults fail closed
+                return None
+        return provider if hasattr(provider, "propose") else None
+
+    def availability(self) -> tuple[bool, str, str]:
+        model = self.resolve()
+        if model is None:
+            return False, "generation_unavailable", ""
+        label = type(model).__name__
+        from ..model import UnconfiguredModel
+
+        if isinstance(model, UnconfiguredModel):
+            return False, "generation_unavailable", label
+        try:
+            from ..on_device_llm import OnDeviceLLM
+
+            if isinstance(model, OnDeviceLLM) and not model.loaded:
+                return False, "generation_slot_not_loaded", label
+        except Exception:  # noqa: BLE001 - optional slot module
+            pass
+        loaded = getattr(model, "loaded", None)
+        if loaded is False:
+            return False, "generation_slot_not_loaded", label
+        return True, "ok", label
+
+
+def generation_executor(
+    handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]],
+) -> PocketToolExecutor:
+    return PocketToolExecutor(handlers, specs=GENERATION_TOOL_SPECS)
+
+
+def generation_schema_cases() -> list[dict[str, Any]]:
+    """Fixed accept/reject set for measuring generation tool-call correctness."""
+    return [
+        {
+            "name": "valid_plan",
+            "call": {"tool": "pocket_gen_plan", "arguments": {"summary": "fix greeting", "targets_json": '["src/app.py"]'}},
+            "expect_accept": True,
+        },
+        {
+            "name": "valid_read_file",
+            "call": {"tool": "pocket_gen_read_file", "arguments": {"relative_path": "src/app.py"}},
+            "expect_accept": True,
+        },
+        {
+            "name": "valid_propose_edit",
+            "call": {
+                "tool": "pocket_gen_propose_edit",
+                "arguments": {"relative_path": "src/app.py", "replacement": "x = 1\n", "explanation": "narrow fix"},
+            },
+            "expect_accept": True,
+        },
+        {
+            "name": "valid_answer",
+            "call": {"tool": "pocket_gen_answer", "arguments": {"text": "need more information"}},
+            "expect_accept": True,
+        },
+        {
+            "name": "invalid_apply_tool_not_in_generation_schema",
+            "call": {"tool": "pocket_apply_edit", "arguments": {"workspace_id": "abc"}},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_unknown_tool",
+            "call": {"tool": "pocket_shell_exec", "arguments": {}},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_unknown_argument",
+            "call": {"tool": "pocket_gen_read_file", "arguments": {"relative_path": "a.py", "shell": "cat"}},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_missing_argument",
+            "call": {"tool": "pocket_gen_propose_edit", "arguments": {"relative_path": "a.py"}},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_wrong_type",
+            "call": {"tool": "pocket_gen_plan", "arguments": {"summary": 5, "targets_json": "[]"}},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_extra_call_field",
+            "call": {"tool": "pocket_gen_answer", "arguments": {"text": "hi"}, "extra": True},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_arguments_not_object",
+            "call": {"tool": "pocket_gen_answer", "arguments": ["hi"]},
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_oversize_replacement",
+            "call": {
+                "tool": "pocket_gen_propose_edit",
+                "arguments": {"relative_path": "a.py", "replacement": "x" * (256 * 1024 + 1)},
+            },
+            "expect_accept": False,
+        },
+    ]
+
+
+def run_generation_schema_correctness() -> dict[str, Any]:
+    handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+        name: (lambda _args: {"ok": True}) for name in GENERATION_TOOL_SPECS
+    }
+    executor = PocketToolExecutor(handlers, specs=GENERATION_TOOL_SPECS)
+    rows: list[dict[str, Any]] = []
+    correct = 0
+    for case in generation_schema_cases():
+        outcome = executor.execute(case["call"])
+        accepted = outcome.executed
+        expected_accept = bool(case["expect_accept"])
+        ok = (accepted and outcome.ok) if expected_accept else not accepted
+        if ok:
+            correct += 1
+        rows.append(
+            {
+                "name": case["name"],
+                "expected_accept": expected_accept,
+                "accepted": accepted,
+                "exec_ok": outcome.ok,
+                "reason": outcome.reason,
+                "correct": ok,
+            }
+        )
+    total = len(rows)
+    return {
+        "total": total,
+        "correct": correct,
+        "correctness_rate": round(correct / total, 4) if total else 0.0,
+        "executor_stats": executor.stats(),
+        "cases": rows,
+    }
+
+
+class _JsonStore:
+    """Atomic JSON store keyed by lowercase hex id inside app-private root."""
+
+    def __init__(self, root_dir: Path) -> None:
+        self.root = Path(root_dir).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, item_id: str) -> Path:
+        if not _ID_RE.fullmatch(str(item_id or "")):
+            raise ValueError("invalid_id")
+        target = (self.root / f"{item_id}.json").resolve()
+        if not target.is_relative_to(self.root):
+            raise ValueError("invalid_id")
+        return target
+
+    def save(self, item_id: str, data: dict[str, Any]) -> None:
+        path = self._path(item_id)
+        payload = json.dumps(data, sort_keys=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".tmp-state-", dir=str(self.root))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, path)
+        finally:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+
+    def load(self, item_id: str) -> dict[str, Any]:
+        path = self._path(item_id)
+        if not path.is_file():
+            raise KeyError("unknown_item")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise KeyError("unknown_item")
+        return data
+
+    def all_items(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for path in sorted(self.root.glob("*.json")):
+            if not _ID_RE.fullmatch(path.stem):
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                out.append(data)
+        out.sort(key=lambda item: float(item.get("created_ts") or 0.0))
+        return out
+
+    def latest_for_workspace(self, workspace_id: str) -> dict[str, Any] | None:
+        items = [i for i in self.all_items() if i.get("workspace_id") == workspace_id]
+        return items[-1] if items else None
+
+
+class PatchStore(_JsonStore):
+    pass
+
+
+class TaskStore(_JsonStore):
+    pass
+
+
+def new_hex_id() -> str:
+    import uuid
+
+    return uuid.uuid4().hex[:12]
+
+
+def now_ts() -> float:
+    return time.time()
+
+
+def validate_generation_action(call: Any) -> ToolCallVerdict:
+    return validate_generation_tool_call(call)

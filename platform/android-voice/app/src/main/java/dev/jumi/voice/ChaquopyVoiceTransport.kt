@@ -1680,6 +1680,45 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
     override fun pocketFast(command: String): JumiCoreBridge.PocketReply =
         pocketCall("pocket_fast", command)
 
+    override fun pocketGeneratePatch(
+        workspaceId: String,
+        instruction: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_generate_patch", workspaceId, instruction)
+
+    override fun pocketApprovePatch(
+        workspaceId: String,
+        patchId: String,
+        userConfirmed: Boolean,
+    ): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_approve_patch", workspaceId, patchId, userConfirmed)
+
+    override fun pocketRunTests(
+        workspaceId: String,
+        timeoutSeconds: Int,
+        agentId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall(
+        "pocket_run_tests",
+        workspaceId,
+        if (timeoutSeconds > 0) timeoutSeconds.toString() else "",
+        agentId,
+    )
+
+    override fun pocketTaskFix(
+        workspaceId: String,
+        taskId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_task_fix", workspaceId, taskId)
+
+    override fun pocketTaskStatus(
+        workspaceId: String,
+        taskId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_task_status", workspaceId, taskId)
+
+    override fun pocketTestControl(
+        workspaceId: String,
+        action: String,
+        jobId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_test_control", workspaceId, action, jobId)
+
     private fun pocketCall(
         fn: String,
         vararg args: Any?,

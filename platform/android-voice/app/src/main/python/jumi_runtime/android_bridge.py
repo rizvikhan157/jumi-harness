@@ -5424,6 +5424,9 @@ def _ensure_hub():
             seo_auditor=_SEO_AUDITOR,
             personal_rules_store=_PERSONAL_RULES,
             hardware_bridge=_HARDWARE_BRIDGE,
+            # Generation reuses the seated model seam (_MODEL). When no slot is
+            # loaded the Pocket code loop fails closed (never fakes a patch).
+            generator_provider=lambda: _MODEL,
         )
     return _HUB
 
@@ -5445,6 +5448,17 @@ def _int_arg(value, fallback=0):
 
 def _pocket_reason(exc):
     return str(getattr(exc, "code", "") or "") or type(exc).__name__
+
+
+def _pocket_error_code(exc):
+    code = str(getattr(exc, "code", "") or "")
+    if code:
+        return code
+    if isinstance(exc, KeyError):
+        return str(exc.args[0]) if exc.args else "unknown"
+    if isinstance(exc, (ValueError, PermissionError, RuntimeError)):
+        return (str(exc) or type(exc).__name__)[:120]
+    return type(exc).__name__
 
 
 def pocket_inspect(repo_url, depth=None, branch=None, credential_handle=None):
@@ -5757,6 +5771,197 @@ def pocket_fast(command):
         }
     except Exception as exc:  # noqa: BLE001
         return _hub_fail(_pocket_reason(exc))
+
+
+def _pocket_scrub():
+    from .pocket_runtime.secretfree import scrub_obj
+
+    return scrub_obj
+
+
+def _pocket_generation_reply(reply):
+    scrub_obj = _pocket_scrub()
+    return {
+        "ok": True,
+        "reason": "",
+        "task_id": str(reply.get("task_id") or ""),
+        "patch_id": str(reply.get("patch_id") or ""),
+        "status": str(reply.get("status") or ""),
+        "diff_text": str(reply.get("diff_text") or ""),
+        "files_json": json.dumps(scrub_obj(reply.get("relevant_files") or [])),
+        "state_text": json.dumps(
+            scrub_obj({k: v for k, v in reply.items() if k != "diff_text"})
+        ),
+    }
+
+
+def pocket_generate_patch(workspace_id, instruction):
+    """Instruction -> index read -> plan -> narrow patch proposal + diff (never applies)."""
+    try:
+        reply = _ensure_hub().pocket.generate_patch(
+            str(workspace_id or ""), str(instruction or "")
+        )
+        return _pocket_generation_reply(reply)
+    except Exception as exc:  # noqa: BLE001 - boundary never raises
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_task_fix(workspace_id, task_id=""):
+    """One bounded fix round from the real (redacted) failing test output."""
+    try:
+        reply = _ensure_hub().pocket.generate_fix(
+            str(workspace_id or ""), str(task_id or "")
+        )
+        return _pocket_generation_reply(reply)
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_approve_patch(workspace_id, patch_id, user_confirmed):
+    """Apply a previewed patch only after explicit confirmation, then verify + reindex."""
+    try:
+        reply = _ensure_hub().pocket.approve_patch(
+            str(workspace_id or ""),
+            str(patch_id or ""),
+            user_confirmed=_bool_arg(user_confirmed),
+        )
+        scrub_obj = _pocket_scrub()
+        test = reply.get("test")
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "task_id": str(reply.get("task_id") or ""),
+            "patch_id": str(reply.get("patch_id") or ""),
+            "status": str(reply.get("status") or ""),
+            "test_status": str((test or {}).get("status") or "") if isinstance(test, dict) else "",
+            "new_sha256": str(reply.get("new_sha256") or ""),
+            "files_json": json.dumps(
+                scrub_obj({"postcondition": reply.get("postcondition"), "verified": reply.get("verified")})
+            ),
+            "state_text": json.dumps(scrub_obj(reply)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_run_tests(workspace_id, timeout_seconds="", agent_id=""):
+    """Run the allowlisted project test command as a persisted background job."""
+    try:
+        timeout_arg = None
+        if str(timeout_seconds or "").strip() != "":
+            timeout_arg = _int_arg(timeout_seconds, 0)
+            if timeout_arg < 1 or timeout_arg > 120:
+                return _hub_fail("invalid_timeout")
+        reply = _ensure_hub().pocket.run_tests(
+            str(workspace_id or ""),
+            timeout_seconds=timeout_arg,
+            agent_id=str(agent_id or ""),
+        )
+        scrub_obj = _pocket_scrub()
+        status = str(reply.get("status") or "failed")
+        return {
+            "ok": status != "blocked",
+            "reason": str(reply.get("reason") or ""),
+            "workspace_id": str(workspace_id or ""),
+            "status": status,
+            "test_status": status,
+            "exit_code": reply.get("exit_code"),
+            "stdout_log": str(reply.get("stdout_log") or ""),
+            "stderr_log": str(reply.get("stderr_log") or ""),
+            "duration_seconds": float(reply.get("duration_seconds") or 0.0),
+            "timed_out": bool(reply.get("timed_out", False)),
+            "job_id": str(reply.get("job_id") or ""),
+            "files_json": json.dumps(
+                {
+                    "toolchain": str(reply.get("toolchain") or ""),
+                    "blocked": bool(reply.get("blocked", False)),
+                    "job_state": str(reply.get("job_state") or ""),
+                }
+            ),
+            "state_text": json.dumps(scrub_obj(reply)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_test_control(workspace_id, action, job_id=""):
+    """Pause / resume / stop / take-control for the persisted test job."""
+    try:
+        reply = _ensure_hub().pocket.test_control(
+            str(workspace_id or ""),
+            str(action or ""),
+            job_id=(str(job_id or "").strip() or None),
+        )
+        scrub_obj = _pocket_scrub()
+        test = reply.get("test") or {}
+        job = reply.get("job") or {}
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(test.get("status") or ""),
+            "test_status": str(test.get("status") or ""),
+            "job_id": str(job.get("job_id") or ""),
+            "files_json": json.dumps(
+                {"job_state": str(job.get("state") or ""), "pause_reason": str(job.get("pause_reason") or "")}
+            ),
+            "state_text": json.dumps(scrub_obj({"job": job, "test": test})),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_task_status(workspace_id, task_id=""):
+    """Honest per-task report: passed / failed / blocked, fix round and metrics."""
+    try:
+        report = _ensure_hub().pocket.report_task(
+            str(workspace_id or ""), str(task_id or "")
+        )
+        scrub_obj = _pocket_scrub()
+        status = str(report.get("status") or "")
+        return {
+            "ok": status != "no_task",
+            "reason": "" if status != "no_task" else "no_task",
+            "workspace_id": str(workspace_id or ""),
+            "task_id": str(report.get("task_id") or ""),
+            "status": status,
+            "files_json": json.dumps(scrub_obj(report)),
+            "state_text": json.dumps(
+                scrub_obj(
+                    {
+                        k: report.get(k)
+                        for k in (
+                            "status",
+                            "task_id",
+                            "fix_rounds",
+                            "fix_limit",
+                            "tests",
+                            "test_duration_seconds",
+                            "generation",
+                            "passed",
+                            "failed",
+                            "blocked",
+                        )
+                    }
+                )
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_generation_status():
+    try:
+        status = _ensure_hub().pocket.generation_status()
+        return {
+            "ok": True,
+            "reason": "",
+            "status": "available" if status.get("available") else str(status.get("reason") or "unavailable"),
+            "state_text": json.dumps(_pocket_scrub()(status)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
 
 
 def copilot_status():

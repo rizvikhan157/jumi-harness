@@ -106,6 +106,70 @@
             android:layout_height="wrap_content"
             android:text="Apply reviewed diff" />
 
+        <EditText
+            android:id="@+id/pocket_instruction_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Describe the change (Bangla / Banglish / English)"
+            android:inputType="textMultiLine|textNoSuggestions" />
+
+        <Button
+            android:id="@+id/pocket_generate_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Generate diff preview" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_approve_patch_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Approve &amp; apply patch" />
+
+            <Button
+                android:id="@+id/pocket_run_tests_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Run tests" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_fix_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Fix from failure" />
+
+            <Button
+                android:id="@+id/pocket_task_status_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Task status" />
+
+            <Button
+                android:id="@+id/pocket_stop_tests_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Stop tests" />
+        </LinearLayout>
+
         <CheckBox
             android:id="@+id/pocket_approve_run_checkbox"
             android:layout_width="match_parent"

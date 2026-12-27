@@ -373,6 +373,178 @@ def measure_energy_per_task(
     return result
 
 
+def measure_generation_latency(
+    service: Any,
+    workspace_id: str,
+    *,
+    instruction: str = "add a short docstring to the helper function",
+    iterations: int = 1,
+) -> dict[str, Any]:
+    """Time the real generation loop (plan + index read + patch proposal)."""
+    status = service.generation_status()
+    if not status.get("available"):
+        return {
+            "status": "blocked",
+            "reason": str(status.get("reason") or "generation_unavailable"),
+            "iterations": 0,
+            "samples_ms": [],
+            "median_ms": None,
+            "p95_ms": None,
+        }
+    samples: list[float] = []
+    schema_rejections = 0
+    for _ in range(max(1, int(iterations))):
+        start = time.perf_counter()
+        try:
+            reply = service.generate_patch(workspace_id, instruction)
+        except Exception as exc:  # noqa: BLE001 - honest failure, never a fake pass
+            return {
+                "status": "failed",
+                "reason": str(getattr(exc, "code", "") or type(exc).__name__),
+                "iterations": len(samples),
+                "samples_ms": [round(s, 3) for s in samples],
+                "median_ms": round(statistics.median(samples), 3) if samples else None,
+                "p95_ms": round(_percentile(sorted(samples), 95), 3) if samples else None,
+            }
+        samples.append((time.perf_counter() - start) * 1000.0)
+        schema_rejections += int(reply.get("schema_rejections") or 0)
+    ordered = sorted(samples)
+    return {
+        "status": "measured_host",
+        "reason": "",
+        "iterations": len(samples),
+        "samples_ms": [round(s, 3) for s in samples],
+        "median_ms": round(statistics.median(ordered), 3),
+        "p95_ms": round(_percentile(ordered, 95), 3),
+        "schema_rejections": schema_rejections,
+        "note": "wall-clock generation loop on the named host only; no cross-device claim",
+    }
+
+
+def measure_test_job_duration(
+    service: Any,
+    workspace_id: str,
+    *,
+    timeout_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Run the background test job once and report its duration and honest status."""
+    start = time.perf_counter()
+    reply = service.run_tests(workspace_id, timeout_seconds=timeout_seconds)
+    elapsed = time.perf_counter() - start
+    return {
+        "status": str(reply.get("status") or "failed"),
+        "reason": str(reply.get("reason") or ""),
+        "toolchain": str(reply.get("toolchain") or ""),
+        "job_id": str(reply.get("job_id") or ""),
+        "job_state": str(reply.get("job_state") or ""),
+        "job_duration_seconds": round(float(reply.get("duration_seconds") or 0.0), 4),
+        "wall_seconds": round(elapsed, 4),
+        "timed_out": bool(reply.get("timed_out", False)),
+        "network_allowed": False,
+    }
+
+
+def run_generation_tool_correctness() -> dict[str, Any]:
+    from .codeloop import run_generation_schema_correctness
+
+    return run_generation_schema_correctness()
+
+
+def measure_task_loop(
+    service: Any,
+    workspace_id: str,
+    *,
+    instruction: str = "make the helper function return the fixed value",
+    tasks: int = 1,
+    battery_meter: Callable[[], float] | None = None,
+    nominal_watts: float = 2.5,
+    run_approver: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Measure one completed generation -> approve -> test task loop.
+
+    Energy is labelled ``estimate_only_unmeasured`` unless a device battery
+    meter supplied a measured charge delta.
+    """
+    generation = service.generation_status()
+    base: dict[str, Any] = {
+        "task_definition": "instruction -> index read -> generate patch -> approve/apply -> background test job",
+        "tasks_requested": int(tasks),
+        "completed_tasks": 0,
+        "generation_latency": {
+            "status": "blocked",
+            "reason": str(generation.get("reason") or "generation_unavailable"),
+            "samples_ms": [],
+        },
+        "tool_call_correctness": generation.get("tool_call_correctness") or {},
+        "test_job": {"status": "blocked", "reason": "generation_unavailable", "job_duration_seconds": 0.0},
+        "estimated_milliwatt_hours_per_task": 0.0,
+        "measured_percent_points_per_task": None,
+        "measured_charge_delta": None,
+        "status": "estimate_only_unmeasured",
+        "note": "Battery-time based estimate only; labelled estimate_only_unmeasured until a device meter supplies measured values.",
+    }
+    if not generation.get("available"):
+        return base
+    before = battery_meter() if battery_meter is not None else None
+    cpu_start = time.process_time()
+    wall_start = time.perf_counter()
+    gen_samples: list[float] = []
+    test_result: dict[str, Any] = {"status": "not_run", "reason": "", "job_duration_seconds": 0.0}
+    completed = 0
+    for _ in range(max(1, int(tasks))):
+        start = time.perf_counter()
+        try:
+            reply = service.generate_patch(workspace_id, instruction)
+        except Exception as exc:  # noqa: BLE001
+            base["generation_latency"] = {
+                "status": "failed",
+                "reason": str(getattr(exc, "code", "") or type(exc).__name__),
+                "samples_ms": gen_samples,
+            }
+            base["test_job"] = test_result
+            return base
+        gen_samples.append(round((time.perf_counter() - start) * 1000.0, 3))
+        approval = service.approve_patch(workspace_id, reply["patch_id"], user_confirmed=True)
+        if not approval.get("verified"):
+            base["generation_latency"] = {"status": "measured_host", "reason": "", "samples_ms": gen_samples}
+            base["test_job"] = {"status": "failed", "reason": "postcondition_unverified", "job_duration_seconds": 0.0}
+            return base
+        # The edit reset run approval by design; the caller may supply an
+        # explicit run-approval callback (the driver acting as the user).
+        assessment = getattr(service, "_require")(workspace_id)
+        if not assessment.run_approved_by_user and run_approver is not None:
+            run_approver()
+        test_result = measure_test_job_duration(service, workspace_id)
+        if test_result.get("status") in ("passed", "failed", "timed_out"):
+            completed += 1
+    wall_seconds = time.perf_counter() - wall_start
+    cpu_seconds = time.process_time() - cpu_start
+    after = battery_meter() if battery_meter is not None else None
+    per_task_cpu = cpu_seconds / completed if completed else 0.0
+    estimated_mwh = (per_task_cpu * nominal_watts) / 3.6
+    base["generation_latency"] = {
+        "status": "measured_host" if gen_samples else "blocked",
+        "reason": "",
+        "samples_ms": gen_samples,
+        "median_ms": round(statistics.median(gen_samples), 3) if gen_samples else None,
+    }
+    base["tool_call_correctness"] = (service.generation_status() or {}).get("tool_call_correctness") or {}
+    base["test_job"] = test_result
+    base["completed_tasks"] = completed
+    base["wall_seconds_per_task"] = round(wall_seconds / completed, 6) if completed else 0.0
+    base["cpu_seconds_per_task"] = round(per_task_cpu, 6)
+    base["assumption_nominal_watts"] = nominal_watts
+    base["estimated_milliwatt_hours_per_task"] = round(estimated_mwh, 6)
+    base["measured_percent_points_per_task"] = None
+    base["status"] = "estimate_only_unmeasured"
+    if battery_meter is not None and before is not None and after is not None and completed:
+        consumed = float(before) - float(after)
+        base["measured_charge_delta"] = round(consumed, 6)
+        base["measured_percent_points_per_task"] = round(consumed / completed, 6)
+        base["status"] = "measured_host_meter" if consumed != 0 else "meter_reported_no_delta"
+    return base
+
+
 def run_measurement(
     service: Any,
     workspace_id: str,
@@ -389,14 +561,22 @@ def run_measurement(
             "python": platform.python_version(),
             "machine": platform.machine(),
         },
-        "scope": "Pocket Runtime no-model fast path + strict tool schema on one cloned workspace",
+        "scope": "Pocket Runtime no-model fast path + strict tool schema + generation/test loop on one cloned workspace",
         "first_response_ms": measure_first_response(service, workspace_id, iterations=iterations),
         "tool_call_correctness": run_tool_correctness(service, workspace_id),
+        "generation_tool_call_correctness": run_generation_tool_correctness(),
         "energy_per_completed_task": measure_energy_per_task(
             service,
             workspace_id,
             tasks=energy_tasks,
             battery_meter=battery_meter,
+            nominal_watts=nominal_watts,
+        ),
+        "task_loop": measure_task_loop(
+            service,
+            workspace_id,
+            tasks=1,
+            battery_meter=None,
             nominal_watts=nominal_watts,
         ),
         "honesty": HONESTY_NOTE,

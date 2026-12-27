@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,23 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .classifier import SupportLevel
+from .codeloop import (
+    GENERATION_TOOL_DOCS,
+    MAX_INSTRUCTION_CHARS,
+    MAX_MODEL_CALLS,
+    GenerationFailed,
+    GenerationSlot,
+    GenerationUnavailable,
+    PatchStore,
+    RelevantFile,
+    TaskStore,
+    build_prompt,
+    generation_executor,
+    new_hex_id,
+    now_ts,
+    parse_model_proposal,
+    select_relevant_files,
+)
 from .egress import EgressLedger, EgressPolicy, grant_hosts
 from .fastpath import FastPathDispatcher
 from .gitengine import (
@@ -42,6 +60,17 @@ from .index import WorkspaceIndexStore, search_index
 from .jobs import JobControlError, PocketJob, PocketJobRunner, PocketJobStore
 from .pacing import DeviceState, PacingDecision, ThermalPacer, parse_device_state_payload
 from .sandbox import ExecutionRequest, ExecutionResult, IsolatedWorkspaceRunner, ResourceLimits
+from .secretfree import scrub_obj, scrub_text
+from .testrunner import (
+    DEFAULT_TIMEOUT_SECONDS,
+    BlockedRunError,
+    TestPlan,
+    build_test_limits,
+    discover_test_plan,
+    read_receipt,
+    workspace_fingerprint,
+    write_receipt,
+)
 from .tool_schema import PocketToolExecutor, TOOL_SPECS
 from .transport import validate_https_target
 
@@ -163,6 +192,16 @@ class PocketClonePaused(RuntimeError):
         self.job_id = job_id
 
 
+class TestRunError(RuntimeError):
+    """Raised by the test job finalize step so a non-passing run is never 'completed'."""
+
+    def __init__(self, status: str, reason: str = "") -> None:
+        super().__init__(status)
+        self.code = status
+        self.status = status
+        self.reason = reason
+
+
 def _pack_size(path: Path) -> int:
     total = 0
     for dirpath, _dirnames, filenames in os.walk(path):
@@ -190,6 +229,7 @@ class PocketRuntimeService:
         credential_resolver: Callable[[str], GitCredential] | None = None,
         device_state_provider: Callable[[], Any] | None = None,
         pacer: ThermalPacer | None = None,
+        generator: Any = None,
     ) -> None:
         self.root = app_private_workspaces_root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -213,6 +253,20 @@ class PocketRuntimeService:
         self._assessments: dict[str, ImportAssessment] = {}
         self._clone_meta: dict[str, dict[str, Any]] = {}
         self._fast: FastPathDispatcher | None = None
+        self.generation = GenerationSlot(generator)
+        self.patches = PatchStore(self.root / "_state" / "patches")
+        self.tasks = TaskStore(self.root / "_state" / "tasks")
+        self._test_state_root = self.root / "_state" / "testruns"
+        self._generation_totals: dict[str, Any] = {
+            "attempts": 0,
+            "accepted": 0,
+            "rejected": 0,
+            "executed_ok": 0,
+            "executed_failed": 0,
+            "rejection_reasons": {},
+            "model_calls": 0,
+            "latency_ms": [],
+        }
 
     # -- cards -------------------------------------------------------------
 
@@ -657,7 +711,19 @@ class PocketRuntimeService:
             "meta": {
                 k: v
                 for k, v in job.meta.items()
-                if k in ("url", "depth", "branch", "workspace_id", "pacing")
+                if k
+                in (
+                    "url",
+                    "depth",
+                    "branch",
+                    "workspace_id",
+                    "pacing",
+                    "agent_id",
+                    "timeout_seconds",
+                    "task_id",
+                    "toolchain",
+                    "plan",
+                )
             },
         }
 
@@ -687,6 +753,14 @@ class PocketRuntimeService:
 
     def resume_job(self, workspace_or_job: str) -> dict[str, Any]:
         job = self._resolve_job(workspace_or_job)
+        if job.kind == "test":
+            if job.control == "user":
+                raise JobControlError("user_took_control")
+            if job.state in ("completed", "failed", "stopped"):
+                return self._job_dict(job)
+            self.jobs.request_resume(job.job_id)
+            final = self._run_test_job(job.job_id)
+            return self._job_dict(final)
         if job.kind != "clone":
             raise JobControlError("unsupported_job_kind")
         if job.control == "user":
@@ -980,6 +1054,827 @@ class PocketRuntimeService:
             },
         }
 
+    # -- generation loop, patch approval, background tests -----------------
+
+    def generation_status(self) -> dict[str, Any]:
+        available, reason, label = self.generation.availability()
+        totals = self._generation_totals
+        attempts = int(totals["attempts"])
+        latencies = [float(x) for x in totals["latency_ms"][-100:]]
+        return {
+            "available": available,
+            "reason": reason,
+            "model_label": label,
+            "model_calls": int(totals["model_calls"]),
+            "tool_call_correctness": {
+                "attempts": attempts,
+                "accepted": int(totals["accepted"]),
+                "rejected": int(totals["rejected"]),
+                "executed_ok": int(totals["executed_ok"]),
+                "executed_failed": int(totals["executed_failed"]),
+                "correctness_rate": round(int(totals["executed_ok"]) / attempts, 4) if attempts else 0.0,
+                "rejection_reasons": dict(sorted(totals["rejection_reasons"].items())),
+            },
+            "latency_samples_ms": [round(x, 3) for x in latencies],
+        }
+
+    def _accumulate_generation_stats(self, stats: dict[str, Any]) -> None:
+        totals = self._generation_totals
+        for key in ("attempts", "accepted", "rejected", "executed_ok", "executed_failed"):
+            totals[key] += int(stats.get(key, 0))
+        reasons = totals["rejection_reasons"]
+        for reason, count in (stats.get("rejection_reasons") or {}).items():
+            reasons[reason] = reasons.get(reason, 0) + int(count)
+
+    def _generate_proposal(
+        self,
+        workspace_id: str,
+        instruction: str,
+        *,
+        max_files: int,
+        failure_context: str = "",
+        round_no: int = 0,
+        index: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        available, reason, label = self.generation.availability()
+        if not available:
+            raise GenerationUnavailable(reason)
+        model = self.generation.resolve()
+        if model is None:
+            raise GenerationUnavailable("generation_unavailable")
+        index_data = index if index is not None else self.workspace_index(workspace_id)
+        summary = {
+            "languages": index_data.get("languages", {}),
+            "entry_points": index_data.get("entry_points", []),
+        }
+        relevant = select_relevant_files(
+            index_data,
+            instruction,
+            lambda rel: self.read_file(workspace_id, rel, max_bytes=256 * 1024),
+            max_files=max_files,
+        )
+        ctx: dict[str, Any] = {
+            "plan": None,
+            "proposed": None,
+            "answer": "",
+            "extra_reads": [],
+            "reads": 0,
+            "latency_ms": [],
+            "model_calls": 0,
+            "last_reason": "",
+        }
+
+        def handle_plan(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                targets = json.loads(args.get("targets_json", "[]"))
+            except ValueError as exc:
+                raise ValueError("invalid_targets_json") from exc
+            if (
+                not isinstance(targets, list)
+                or len(targets) > 20
+                or not all(isinstance(t, str) and t for t in targets)
+            ):
+                raise ValueError("invalid_targets")
+            safe_targets = [
+                t[:512] for t in targets if ".." not in t.split("/") and not t.startswith("/")
+            ]
+            ctx["plan"] = {"summary": scrub_text(args["summary"], max_chars=2000), "targets": safe_targets}
+            return {"planned": True, "targets": safe_targets}
+
+        def handle_read(args: dict[str, Any]) -> dict[str, Any]:
+            if ctx["reads"] >= 2:
+                raise ValueError("read_budget_exhausted")
+            rel = args["relative_path"]
+            content, digest = self.read_file(workspace_id, rel, max_bytes=256 * 1024)
+            ctx["reads"] += 1
+            ctx["extra_reads"].append(RelevantFile(rel, content[:8000], digest))
+            return {"relative_path": rel, "sha256": digest, "characters": len(content)}
+
+        def handle_propose(args: dict[str, Any]) -> dict[str, Any]:
+            rel = args["relative_path"]
+            replacement = args["replacement"]
+            old_sha, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
+            ctx["proposed"] = {
+                "relative_path": rel,
+                "replacement": replacement,
+                "old_sha256": old_sha,
+                "new_sha256": new_sha,
+                "diff": scrub_text(diff, max_chars=128 * 1024),
+                "explanation": scrub_text(args.get("explanation") or "", max_chars=1000),
+            }
+            return {
+                "relative_path": rel,
+                "old_sha256": old_sha,
+                "new_sha256": new_sha,
+                "diff_characters": len(diff),
+            }
+
+        def handle_answer(args: dict[str, Any]) -> dict[str, Any]:
+            ctx["answer"] = scrub_text(args.get("text") or "", max_chars=4000)
+            return {"answered": True}
+
+        executor = generation_executor(
+            {
+                "pocket_gen_plan": handle_plan,
+                "pocket_gen_read_file": handle_read,
+                "pocket_gen_propose_edit": handle_propose,
+                "pocket_gen_answer": handle_answer,
+            }
+        )
+        try:
+            for _ in range(MAX_MODEL_CALLS):
+                prompt = build_prompt(
+                    workspace_id=workspace_id,
+                    instruction=instruction,
+                    index_summary=summary,
+                    relevant_files=relevant,
+                    extra_reads=ctx["extra_reads"],
+                    plan=ctx["plan"],
+                    failure_context=failure_context,
+                    round_no=round_no,
+                )
+                start = time.perf_counter()
+                try:
+                    proposal = model.propose(prompt, list(GENERATION_TOOL_DOCS))
+                except Exception as exc:  # noqa: BLE001 - provider faults fail closed
+                    self._generation_totals["latency_ms"].append((time.perf_counter() - start) * 1000.0)
+                    raise GenerationFailed("generation_error") from exc
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                ctx["latency_ms"].append(round(elapsed_ms, 3))
+                self._generation_totals["latency_ms"].append(elapsed_ms)
+                ctx["model_calls"] += 1
+                self._generation_totals["model_calls"] += 1
+                call, parse_reason = parse_model_proposal(proposal)
+                if call is None:
+                    executor.record_rejection(parse_reason)
+                    ctx["last_reason"] = parse_reason
+                    continue
+                outcome = executor.execute(call)
+                if outcome.ok and outcome.tool in ("pocket_gen_propose_edit", "pocket_gen_answer"):
+                    break
+                ctx["last_reason"] = outcome.reason if not outcome.ok else ""
+        finally:
+            self._accumulate_generation_stats(executor.stats())
+        stats = executor.stats()
+        meta = {
+            "model_calls": ctx["model_calls"],
+            "latency_ms": ctx["latency_ms"],
+            "schema_rejections": int(stats.get("rejected", 0)),
+            "relevant_files": [item.as_dict() for item in relevant],
+        }
+        if ctx["proposed"] is not None:
+            return {
+                "kind": "patch",
+                "proposed": ctx["proposed"],
+                "plan": ctx["plan"],
+                "meta": meta,
+                "model_label": label,
+            }
+        if ctx["answer"]:
+            return {
+                "kind": "answer",
+                "answer": ctx["answer"],
+                "plan": ctx["plan"],
+                "meta": meta,
+                "model_label": label,
+            }
+        raise GenerationFailed(ctx.get("last_reason") or "no_patch_proposed")
+
+    def _finish_generation(
+        self, task: dict[str, Any], outcome: dict[str, Any], *, round_no: int, kind: str
+    ) -> dict[str, Any]:
+        metrics = task.setdefault("metrics", {})
+        meta = outcome.get("meta") or {}
+        metrics.setdefault("generation_latency_ms", []).extend(meta.get("latency_ms") or [])
+        metrics["generation_model_calls"] = int(metrics.get("generation_model_calls") or 0) + int(
+            meta.get("model_calls") or 0
+        )
+        metrics["schema_rejections"] = int(metrics.get("schema_rejections") or 0) + int(
+            meta.get("schema_rejections") or 0
+        )
+        if outcome.get("kind") != "patch":
+            task["status"] = "no_patch_proposed"
+            task.setdefault("events", []).append(
+                {"stage": f"generate_{kind}", "status": "blocked", "reason": "no_patch_proposed"}
+            )
+            task["updated_ts"] = now_ts()
+            self.tasks.save(task["task_id"], task)
+            raise GenerationFailed("no_patch_proposed")
+        proposed = outcome["proposed"]
+        patch_id = new_hex_id()
+        patch = {
+            "patch_id": patch_id,
+            "task_id": task["task_id"],
+            "workspace_id": task["workspace_id"],
+            "relative_path": proposed["relative_path"],
+            "replacement": proposed["replacement"],
+            "old_sha256": proposed["old_sha256"],
+            "new_sha256": proposed["new_sha256"],
+            "diff": proposed["diff"],
+            "explanation": proposed["explanation"],
+            "plan": outcome.get("plan"),
+            "round_no": int(round_no),
+            "kind": kind,
+            "status": "previewed",
+            "model_label": str(outcome.get("model_label") or ""),
+            "generation": {k: v for k, v in meta.items() if k != "relevant_files"},
+            "relevant_files": meta.get("relevant_files") or [],
+            "postcondition": None,
+            "created_ts": now_ts(),
+        }
+        self.patches.save(patch_id, patch)
+        task.setdefault("patch_ids", []).append(patch_id)
+        task["latest_patch_id"] = patch_id
+        task["status"] = "fix_patch_ready" if kind == "fix" else "patch_ready"
+        task.setdefault("events", []).append(
+            {"stage": f"generate_{kind}", "status": "diff_ready", "patch_id": patch_id}
+        )
+        task["updated_ts"] = now_ts()
+        self.tasks.save(task["task_id"], task)
+        return self._generation_reply(task, patch)
+
+    @staticmethod
+    def _generation_reply(task: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "status": str(task.get("status") or ""),
+            "task_id": str(task["task_id"]),
+            "patch_id": str(patch["patch_id"]),
+            "relative_path": str(patch["relative_path"]),
+            "diff_text": str(patch["diff"]),
+            "old_sha256": str(patch["old_sha256"]),
+            "new_sha256": str(patch["new_sha256"]),
+            "kind": str(patch.get("kind") or ""),
+            "round_no": int(patch.get("round_no") or 0),
+            "model_label": str(patch.get("model_label") or ""),
+            "model_calls": int((patch.get("generation") or {}).get("model_calls") or 0),
+            "latency_ms": list((patch.get("generation") or {}).get("latency_ms") or []),
+            "schema_rejections": int((patch.get("generation") or {}).get("schema_rejections") or 0),
+            "relevant_files": list(patch.get("relevant_files") or []),
+            "applied": False,
+        }
+
+    def _resolve_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
+        if task_id:
+            task = self.tasks.load(str(task_id))
+            if task.get("workspace_id") != workspace_id:
+                raise KeyError("unknown_task")
+            return task
+        task = self.tasks.latest_for_workspace(workspace_id)
+        if task is None:
+            raise KeyError("unknown_task")
+        return task
+
+    def generate_patch(self, workspace_id: str, instruction: str, *, max_files: int = 4) -> dict[str, Any]:
+        """Plan, read index-selected files, generate a narrow patch and return its diff."""
+        self._require(workspace_id)
+        text = str(instruction or "").strip()
+        if not text:
+            raise ValueError("instruction_required")
+        if len(text) > MAX_INSTRUCTION_CHARS:
+            raise ValueError("instruction_too_long")
+        safe_instruction = scrub_text(text, max_chars=MAX_INSTRUCTION_CHARS)
+        available, reason, _label = self.generation.availability()
+        if not available:
+            raise GenerationUnavailable(reason)
+        task = {
+            "task_id": new_hex_id(),
+            "workspace_id": workspace_id,
+            "instruction": safe_instruction,
+            "status": "planning",
+            "fix_rounds": 0,
+            "patch_ids": [],
+            "test_job_ids": [],
+            "last_test": None,
+            "events": [],
+            "metrics": {"generation_latency_ms": [], "test_durations_seconds": []},
+            "created_ts": now_ts(),
+            "updated_ts": now_ts(),
+        }
+        index = self.workspace_index(workspace_id)
+        outcome = self._generate_proposal(
+            workspace_id, safe_instruction, max_files=max_files, round_no=0, index=index
+        )
+        return self._finish_generation(task, outcome, round_no=0, kind="initial")
+
+    def generate_fix(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
+        """One bounded fix round fed by the real redacted test failure output."""
+        self._require(workspace_id)
+        task = self._resolve_task(workspace_id, task_id)
+        if int(task.get("fix_rounds") or 0) >= 1:
+            raise GenerationFailed("fix_round_limit_reached")
+        last_test = task.get("last_test") or {}
+        if last_test.get("status") not in ("failed", "timed_out"):
+            raise GenerationFailed("no_failing_test_to_fix")
+        for pid in reversed(task.get("patch_ids") or []):
+            try:
+                existing = self.patches.load(str(pid))
+            except (KeyError, ValueError):
+                continue
+            if existing.get("kind") == "fix" and existing.get("status") == "previewed":
+                raise GenerationFailed("fix_patch_already_pending")
+        failure_context = scrub_text(
+            f"{last_test.get('stdout_log') or ''}\n{last_test.get('stderr_log') or ''}".strip(),
+            max_chars=4000,
+        )
+        available, reason, _label = self.generation.availability()
+        if not available:
+            raise GenerationUnavailable(reason)
+        task["fix_rounds"] = 1
+        task["status"] = "fix_generating"
+        task["updated_ts"] = now_ts()
+        self.tasks.save(task["task_id"], task)
+        index = self.workspace_index(workspace_id)
+        outcome = self._generate_proposal(
+            workspace_id,
+            str(task.get("instruction") or ""),
+            max_files=4,
+            failure_context=failure_context,
+            round_no=1,
+            index=index,
+        )
+        return self._finish_generation(task, outcome, round_no=1, kind="fix")
+
+    def approve_patch(
+        self,
+        workspace_id: str,
+        patch_id: str,
+        *,
+        user_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """Apply a previewed patch only after explicit approval, then verify + reindex."""
+        if not user_confirmed:
+            raise PermissionError("explicit_patch_approval_required")
+        self._require(workspace_id)
+        try:
+            patch = self.patches.load(str(patch_id))
+        except (KeyError, ValueError) as exc:
+            raise KeyError("unknown_patch") from exc
+        if patch.get("workspace_id") != workspace_id:
+            raise PermissionError("patch_workspace_mismatch")
+        if patch.get("status") != "previewed":
+            raise RuntimeError("patch_not_awaiting_approval")
+        rel = str(patch["relative_path"])
+        replacement = str(patch["replacement"])
+        old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
+        if old_sha != patch.get("old_sha256") or new_sha != patch.get("new_sha256"):
+            patch["status"] = "stale"
+            self.patches.save(str(patch_id), patch)
+            raise RuntimeError("edit_conflict_file_changed_since_preview")
+        digest = self.apply_edit(
+            workspace_id, rel, replacement, expected_sha256=old_sha, user_confirmed=True
+        )
+        assessment = self._require(workspace_id)
+        content, sha = self.read_file(workspace_id, rel)
+        index = self.indexes.load(workspace_id) or {}
+        try:
+            mtime_ns = (assessment.workspace_path / rel).stat().st_mtime_ns
+        except OSError:
+            mtime_ns = -1
+        entry = (index.get("files") or {}).get(rel) or {}
+        post = {
+            "digest_matches": digest == new_sha,
+            "content_sha_matches": sha == new_sha and content == replacement,
+            "index_rebuilt": bool(entry) and int(entry.get("mtime_ns") or -1) == mtime_ns,
+            "index_has_path": rel in (index.get("paths") or []),
+            "index_file_count": int(index.get("file_count") or 0),
+        }
+        verified = bool(
+            post["digest_matches"]
+            and post["content_sha_matches"]
+            and post["index_rebuilt"]
+            and post["index_has_path"]
+        )
+        patch["postcondition"] = post
+        if not verified:
+            patch["status"] = "applied_unverified"
+            self.patches.save(str(patch_id), patch)
+            raise RuntimeError("postcondition_verification_failed")
+        patch["status"] = "applied"
+        patch["applied_ts"] = now_ts()
+        self.patches.save(str(patch_id), patch)
+        task: dict[str, Any] | None = None
+        try:
+            task = self.tasks.load(str(patch.get("task_id") or ""))
+        except (KeyError, ValueError):
+            task = None
+        task_id = str(patch.get("task_id") or "")
+        if task is not None:
+            task.setdefault("events", []).append(
+                {"stage": f"apply_{patch.get('kind')}", "status": "verified"}
+            )
+            # apply_edit resets run approval by design: modified code needs a
+            # fresh explicit approval before the test runner may execute it.
+            task["status"] = "fix_applied" if patch.get("kind") == "fix" else "applied"
+            task["updated_ts"] = now_ts()
+            self.tasks.save(task["task_id"], task)
+        return {
+            "status": "applied",
+            "patch_id": str(patch_id),
+            "task_id": task_id,
+            "relative_path": rel,
+            "new_sha256": new_sha,
+            "verified": verified,
+            "postcondition": post,
+            "kind": str(patch.get("kind") or ""),
+            "test": None,
+        }
+
+    # -- background test job ------------------------------------------------
+
+    @staticmethod
+    def _test_blocked_reply(
+        workspace_id: str, reason: str, *, toolchain: str = "", job_id: str = ""
+    ) -> dict[str, Any]:
+        return {
+            "workspace_id": workspace_id,
+            "status": "blocked",
+            "reason": reason,
+            "blocked": True,
+            "toolchain": toolchain,
+            "command": [],
+            "exit_code": None,
+            "duration_seconds": 0.0,
+            "timed_out": False,
+            "job_id": job_id,
+            "job_state": "",
+            "network_allowed": False,
+            "stdout_log": "",
+            "stderr_log": reason,
+        }
+
+    def _record_task_test(self, task_id: str, reply: dict[str, Any]) -> None:
+        if not task_id:
+            return
+        try:
+            task = self.tasks.load(str(task_id))
+        except (KeyError, ValueError):
+            return
+        last = scrub_obj(
+            {
+                k: reply.get(k)
+                for k in (
+                    "status",
+                    "reason",
+                    "toolchain",
+                    "command",
+                    "exit_code",
+                    "duration_seconds",
+                    "timed_out",
+                    "job_id",
+                    "stdout_log",
+                    "stderr_log",
+                )
+            }
+        )
+        task["last_test"] = last
+        if reply.get("job_id"):
+            ids = task.setdefault("test_job_ids", [])
+            if reply["job_id"] not in ids:
+                ids.append(reply["job_id"])
+        status = str(reply.get("status") or "")
+        task.setdefault("events", [])
+        if status == "passed":
+            task["status"] = "tests_passed"
+            task["events"].append({"stage": "test", "status": "passed"})
+        elif status in ("failed", "timed_out", "killed"):
+            task["status"] = "tests_failed"
+            task["events"].append({"stage": "test", "status": "failed", "reason": status})
+        elif status == "blocked":
+            task["status"] = "tests_blocked"
+            task["events"].append({"stage": "test", "status": "blocked", "reason": reply.get("reason", "")})
+        elif status == "paused":
+            task["status"] = "tests_paused"
+        elif status == "stopped":
+            task["status"] = "tests_stopped"
+        if status in ("passed", "failed", "timed_out", "killed", "blocked"):
+            durations = task.setdefault("metrics", {}).setdefault("test_durations_seconds", [])
+            durations.append(round(float(reply.get("duration_seconds") or 0.0), 4))
+        task["updated_ts"] = now_ts()
+        self.tasks.save(task["task_id"], task)
+
+    def discover_tests(self, workspace_id: str) -> dict[str, Any]:
+        assessment = self._require(workspace_id)
+        return discover_test_plan(assessment.workspace_path, assessment.compatibility).as_dict()
+
+    def _normalize_execution(self, res: ExecutionResult, plan: TestPlan) -> dict[str, Any]:
+        raw = res.status
+        if raw == "completed":
+            status, reason = "passed", ""
+        elif raw == "failed":
+            status, reason = "failed", "nonzero_exit"
+        elif raw == "timed_out":
+            status, reason = "timed_out", "timeout"
+        elif raw == "killed_by_switch":
+            status, reason = "killed", "kill_switch"
+        elif raw.startswith("denied:"):
+            status, reason = "blocked", raw.split(":", 1)[1]
+        elif raw.startswith("failed:"):
+            status, reason = "blocked", raw.split(":", 1)[1]
+        else:
+            status, reason = "failed", raw
+        return {
+            "status": status,
+            "reason": reason,
+            "toolchain": plan.toolchain,
+            "command": list(plan.command),
+            "exit_code": res.exit_code,
+            "stdout_log": scrub_text(res.stdout_log, max_chars=8192),
+            "stderr_log": scrub_text(res.stderr_log, max_chars=8192),
+            "duration_seconds": float(res.duration_seconds),
+            "timed_out": bool(res.timed_out),
+            "killed_by_switch": bool(res.killed_by_switch),
+            "network_allowed": False,
+        }
+
+    def _require_for_job(self, workspace_id: str) -> ImportAssessment:
+        assessment = self._assessments.get(workspace_id)
+        if assessment is not None:
+            return assessment
+        if not workspace_id or any(ch not in "0123456789abcdef-" for ch in workspace_id):
+            raise KeyError("unknown_workspace")
+        ws_dir = (self.root / workspace_id).resolve()
+        if not ws_dir.is_relative_to(self.root) or not ws_dir.is_dir():
+            raise KeyError("unknown_workspace")
+        assessment = self.importer.assess_existing(ws_dir, workspace_id=workspace_id, source_label="")
+        self._assessments[workspace_id] = assessment
+        self._clone_meta.setdefault(
+            workspace_id,
+            {
+                "source_mode": "recovered_workspace",
+                "clone_state": "recovered",
+                "history_available": (ws_dir / ".git").is_dir(),
+            },
+        )
+        return assessment
+
+    def _approved_assessment_for_job(self, job: PocketJob) -> ImportAssessment:
+        assessment = self._require_for_job(job.workspace_id)
+        if assessment.run_approved_by_user:
+            return assessment
+        # A persisted test job carries the approval that was explicitly granted
+        # when it was created; resume after an app kill re-applies that gate
+        # decision, never a fresh implicit one.
+        if job.meta.get("approved") is True and assessment.compatibility.support_level != SupportLevel.UNSUPPORTED:
+            approved = self.importer.approve_run(assessment)
+            self._assessments[job.workspace_id] = approved
+            return approved
+        return assessment
+
+    def _test_step_fns(self, job_id: str) -> dict[str, Callable[[PocketJob], Any]]:
+        def discover(job: PocketJob) -> dict[str, Any]:
+            assessment = self._approved_assessment_for_job(job)
+            plan = discover_test_plan(assessment.workspace_path, assessment.compatibility)
+            if not plan.ready:
+                raise BlockedRunError(plan.reason)
+            if not assessment.run_approved_by_user:
+                raise BlockedRunError("explicit_user_approval_required_before_run")
+            return plan.as_dict()
+
+        def run(job: PocketJob) -> dict[str, Any]:
+            plan = TestPlan.from_dict(job.step_results.get("discover") or {})
+            if not plan.ready:
+                raise BlockedRunError("test_plan_unavailable")
+            index = self.indexes.load(job.workspace_id)
+            if index is None:
+                assessment_for_index = self._approved_assessment_for_job(job)
+                index = self.indexes.build_and_save(
+                    job.workspace_id, assessment_for_index.workspace_path
+                )
+            fingerprint = workspace_fingerprint(index)
+            existing = read_receipt(self._test_state_root, job.job_id)
+            if existing and existing.get("fingerprint") == fingerprint:
+                # A receipt written before an abrupt app kill is reused: no
+                # duplicate test execution side effects on resume.
+                return {"receipt": existing.get("result") or {}, "reused": True}
+            assessment = self._approved_assessment_for_job(job)
+            if not assessment.run_approved_by_user:
+                raise BlockedRunError("explicit_user_approval_required_before_run")
+            limits = build_test_limits(job.meta.get("timeout_seconds"))
+            res = self.runner.run(
+                ExecutionRequest(
+                    workspace_path=assessment.workspace_path,
+                    command=plan.command,
+                    user_approved=assessment.run_approved_by_user,
+                    allow_network=False,
+                    requires_dependency_download=False,
+                    limits=limits,
+                )
+            )
+            result = self._normalize_execution(res, plan)
+            receipt = write_receipt(
+                self._test_state_root,
+                job.job_id,
+                fingerprint=fingerprint,
+                plan=plan,
+                result=result,
+            )
+            return {"receipt": scrub_obj(receipt.get("result") or {}), "reused": False}
+
+        def finalize(job: PocketJob) -> dict[str, Any]:
+            run_res = job.step_results.get("run") or {}
+            receipt = run_res.get("receipt") or {}
+            status = str(receipt.get("status") or "failed")
+            if status != "passed":
+                raise TestRunError(status, str(receipt.get("reason") or status))
+            return {"status": "passed"}
+
+        return {"discover": discover, "run": run, "finalize": finalize}
+
+    def _run_test_job(self, job_id: str) -> PocketJob:
+        runner = PocketJobRunner(self.jobs)
+        return runner.run(job_id, self._test_step_fns(job_id), before_step=self._pacing_gate)
+
+    def _test_reply_from_job(self, job: PocketJob, plan: TestPlan | None = None) -> dict[str, Any]:
+        if plan is None:
+            plan = TestPlan.from_dict(job.meta.get("plan") or {})
+        base: dict[str, Any] = {
+            "workspace_id": job.workspace_id,
+            "toolchain": plan.toolchain,
+            "command": list(plan.command),
+            "exit_code": None,
+            "duration_seconds": 0.0,
+            "timed_out": False,
+            "job_id": job.job_id,
+            "job_state": job.state,
+            "network_allowed": False,
+            "stdout_log": "",
+            "stderr_log": "",
+        }
+        receipt = (job.step_results.get("run") or {}).get("receipt") or {}
+        if job.state == "paused":
+            return {**base, "status": "paused", "reason": job.pause_reason or "paused", "blocked": False}
+        if job.state == "stopped":
+            return {**base, "status": "stopped", "reason": "job_stopped", "blocked": False}
+        if receipt:
+            status = str(receipt.get("status") or "failed")
+            return {
+                **base,
+                **scrub_obj(
+                    {
+                        k: receipt.get(k)
+                        for k in (
+                            "exit_code",
+                            "duration_seconds",
+                            "timed_out",
+                            "stdout_log",
+                            "stderr_log",
+                        )
+                    }
+                ),
+                "status": status,
+                "reason": str(receipt.get("reason") or ""),
+                "blocked": status == "blocked",
+                "toolchain": str(receipt.get("toolchain") or base["toolchain"]),
+                "command": list(receipt.get("command") or base["command"]),
+            }
+        err = str(job.error or "test_job_failed")
+        if err.startswith("blocked:"):
+            return {**base, "status": "blocked", "reason": err.split(":", 1)[1], "blocked": True}
+        return {**base, "status": "failed", "reason": err, "blocked": False}
+
+    def run_tests(
+        self,
+        workspace_id: str,
+        *,
+        timeout_seconds: int | None = None,
+        agent_id: str = "",
+        task_id: str = "",
+    ) -> dict[str, Any]:
+        assessment = self._require(workspace_id)
+        resolved_task = str(task_id or "")
+        if not resolved_task:
+            latest = self.tasks.latest_for_workspace(workspace_id)
+            resolved_task = str((latest or {}).get("task_id") or "")
+        plan = discover_test_plan(assessment.workspace_path, assessment.compatibility)
+        if not plan.ready:
+            reply = self._test_blocked_reply(workspace_id, plan.reason, toolchain=plan.toolchain)
+            self._record_task_test(resolved_task, reply)
+            return reply
+        if not assessment.run_approved_by_user:
+            reply = self._test_blocked_reply(
+                workspace_id,
+                "explicit_user_approval_required_before_run",
+                toolchain=plan.toolchain,
+            )
+            self._record_task_test(resolved_task, reply)
+            return reply
+        meta = {
+            "plan": plan.as_dict(),
+            "timeout_seconds": timeout_seconds if timeout_seconds is not None else DEFAULT_TIMEOUT_SECONDS,
+            "agent_id": str(agent_id or ""),
+            "task_id": resolved_task,
+            "toolchain": plan.toolchain,
+            "approved": True,
+        }
+        job = self.jobs.create("test", ["discover", "run", "finalize"], workspace_id=workspace_id, meta=meta)
+        final = self._run_test_job(job.job_id)
+        reply = self._test_reply_from_job(final, plan)
+        self._record_task_test(resolved_task, reply)
+        return reply
+
+    def _resolve_test_job(self, workspace_id: str, job_id: str | None = None) -> PocketJob:
+        if job_id:
+            job = self.jobs.get(str(job_id))
+            if job.workspace_id != workspace_id or job.kind != "test":
+                raise KeyError("unknown_job")
+            return job
+        test_jobs = [j for j in self.jobs.by_workspace(workspace_id) if j.kind == "test"]
+        if not test_jobs:
+            raise KeyError("unknown_job")
+        return test_jobs[-1]
+
+    def test_control(self, workspace_id: str, action: str, job_id: str | None = None) -> dict[str, Any]:
+        self._require(workspace_id)
+        if action not in ("pause", "resume", "stop", "take_control"):
+            raise ValueError("invalid_job_action")
+        job = self._resolve_test_job(workspace_id, job_id)
+        if action == "pause":
+            final = self.jobs.request_pause(job.job_id)
+        elif action == "stop":
+            final = self.jobs.request_stop(job.job_id)
+        elif action == "take_control":
+            final = self.jobs.take_control(job.job_id)
+        else:
+            if job.control == "user":
+                raise JobControlError("user_took_control")
+            if job.state in ("completed", "failed", "stopped"):
+                final = job
+            else:
+                self.jobs.request_resume(job.job_id)
+                final = self._run_test_job(job.job_id)
+        plan = TestPlan.from_dict(final.meta.get("plan") or {})
+        reply = self._test_reply_from_job(final, plan)
+        self._record_task_test(str(final.meta.get("task_id") or ""), reply)
+        return {"job": self._job_dict(final), "test": reply}
+
+    def report_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
+        self._require(workspace_id)
+        try:
+            task = self._resolve_task(workspace_id, task_id)
+        except KeyError:
+            return {
+                "workspace_id": workspace_id,
+                "task_id": "",
+                "status": "no_task",
+                "passed": [],
+                "failed": [],
+                "blocked": [{"stage": "task", "reason": "no_task_recorded"}],
+                "tests": None,
+                "honesty": "No task was recorded for this workspace.",
+            }
+        passed: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        blocked: list[dict[str, Any]] = []
+        for event in task.get("events") or []:
+            stage = str(event.get("stage") or "")
+            status = str(event.get("status") or "")
+            row = {"stage": stage, "reason": scrub_text(event.get("reason") or "", max_chars=200)}
+            if status in ("verified", "passed", "diff_ready", "applied"):
+                passed.append(row)
+            elif status == "blocked":
+                blocked.append(row)
+            else:
+                failed.append(row)
+        last_test = task.get("last_test") or {}
+        tests_row = None
+        if last_test:
+            tests_row = {
+                "status": str(last_test.get("status") or ""),
+                "reason": str(last_test.get("reason") or ""),
+                "toolchain": str(last_test.get("toolchain") or ""),
+                "exit_code": last_test.get("exit_code"),
+                "timed_out": bool(last_test.get("timed_out")),
+                "duration_seconds": float(last_test.get("duration_seconds") or 0.0),
+                "job_id": str(last_test.get("job_id") or ""),
+            }
+        metrics = task.get("metrics") or {}
+        latencies = [float(x) for x in (metrics.get("generation_latency_ms") or [])]
+        return {
+            "workspace_id": workspace_id,
+            "task_id": str(task["task_id"]),
+            "instruction": str(task.get("instruction") or ""),
+            "status": str(task.get("status") or ""),
+            "fix_rounds": int(task.get("fix_rounds") or 0),
+            "fix_limit": 1,
+            "latest_patch_id": str(task.get("latest_patch_id") or ""),
+            "patch_ids": list(task.get("patch_ids") or []),
+            "passed": passed,
+            "failed": failed,
+            "blocked": blocked,
+            "tests": tests_row,
+            "generation": {
+                "model_calls": int(metrics.get("generation_model_calls") or 0),
+                "schema_rejections": int(metrics.get("schema_rejections") or 0),
+                "latency_ms_total": round(sum(latencies), 3),
+                "latency_ms_calls": latencies,
+            },
+            "test_duration_seconds": round(
+                sum(float(x) for x in (metrics.get("test_durations_seconds") or [])), 4
+            ),
+            "generation_status": self.generation_status(),
+            "honesty": "Only recorded steps are reported; a blocked or failed step is never counted as a pass.",
+        }
+
     # -- no-model fast path / strict tool executor --------------------------
 
     def _tool_handlers(self) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
@@ -1029,6 +1924,28 @@ class PocketRuntimeService:
                 a["url"],
                 purpose=a.get("purpose", "workspace_network"),
                 user_confirmed=a["user_confirmed"],
+            ),
+            "pocket_generate_patch": lambda a: self.generate_patch(
+                a["workspace_id"], a["instruction"], max_files=a.get("max_files", 4)
+            ),
+            "pocket_task_fix": lambda a: self.generate_fix(
+                a["workspace_id"], a.get("task_id") or ""
+            ),
+            "pocket_approve_patch": lambda a: self.approve_patch(
+                a["workspace_id"],
+                a["patch_id"],
+                user_confirmed=a["user_confirmed"],
+            ),
+            "pocket_run_tests": lambda a: self.run_tests(
+                a["workspace_id"],
+                timeout_seconds=a.get("timeout_seconds"),
+                agent_id=a.get("agent_id", ""),
+            ),
+            "pocket_test_control": lambda a: self.test_control(
+                a["workspace_id"], a["action"], job_id=a.get("job_id")
+            ),
+            "pocket_task_status": lambda a: self.report_task(
+                a["workspace_id"], a.get("task_id") or ""
             ),
         }
         if set(handlers) != set(TOOL_SPECS):

@@ -1170,6 +1170,9 @@ class JumiCoreBridge(private val context: Context) {
         val branch: String = "",
         val headCommit: String = "",
         val jobId: String = "",
+        val taskId: String = "",
+        val patchId: String = "",
+        val testStatus: String = "",
         val pacingState: String = "",
         val stateText: String = "",
         val historyJson: String = "",
@@ -1204,6 +1207,20 @@ class JumiCoreBridge(private val context: Context) {
         fun pocketJobControl(workspaceId: String, action: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
         fun pocketFast(command: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        // Generation + test loop: instruction -> diff preview -> approval gate ->
+        // apply -> background test job -> one bounded fix round -> honest report.
+        fun pocketGeneratePatch(workspaceId: String, instruction: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketApprovePatch(workspaceId: String, patchId: String, userConfirmed: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketRunTests(workspaceId: String, timeoutSeconds: Int, agentId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketTaskFix(workspaceId: String, taskId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketTaskStatus(workspaceId: String, taskId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketTestControl(workspaceId: String, action: String, jobId: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
     }
 
@@ -1416,6 +1433,9 @@ internal object WireReplyParsers {
             branch = map["branch"]?.toString().orEmpty(),
             headCommit = map["head"]?.toString().orEmpty(),
             jobId = map["job_id"]?.toString().orEmpty(),
+            taskId = map["task_id"]?.toString().orEmpty(),
+            patchId = map["patch_id"]?.toString().orEmpty(),
+            testStatus = map["test_status"]?.toString().orEmpty(),
             pacingState = map["pacing_state"]?.toString().orEmpty(),
             stateText = map["state_text"]?.toString().orEmpty(),
             historyJson = map["history_json"]?.toString().orEmpty(),

@@ -86,9 +86,18 @@ class PocketRuntimeActivity : Activity() {
         val readFileBtn = findViewById<Button>(id("pocket_read_file_button"))
         val previewEditBtn = findViewById<Button>(id("pocket_preview_edit_button"))
         val applyEditBtn = findViewById<Button>(id("pocket_apply_edit_button"))
+        val instructionInput = findViewById<EditText>(id("pocket_instruction_input"))
+        val generateBtn = findViewById<Button>(id("pocket_generate_button"))
+        val approvePatchBtn = findViewById<Button>(id("pocket_approve_patch_button"))
+        val runTestsBtn = findViewById<Button>(id("pocket_run_tests_button"))
+        val fixBtn = findViewById<Button>(id("pocket_fix_button"))
+        val taskStatusBtn = findViewById<Button>(id("pocket_task_status_button"))
+        val stopTestsBtn = findViewById<Button>(id("pocket_stop_tests_button"))
         var pendingEditSha = ""
         var pendingEditPath = ""
         var pendingEditText = ""
+        var pendingPatchId = ""
+        var activeTaskId = ""
 
         runBtn.isEnabled = false
         depsBox.isEnabled = false
@@ -271,6 +280,170 @@ class PocketRuntimeActivity : Activity() {
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
                         diffText.text = "Edit applied (${reply.newSha256.take(12)}). Re-inspect before running."
+                    }
+                }
+            }
+        }
+
+        generateBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val instruction = instructionInput.text.toString().trim()
+            if (instruction.isEmpty()) {
+                diffText.text = "Write an instruction first (Bangla / Banglish / English)."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            diffText.text = "Reading project index and generating a diff preview..."
+            executor.execute {
+                val reply = transport.pocketGeneratePatch(wid, instruction)
+                runOnUiThread {
+                    if (!reply.ok) {
+                        pendingPatchId = ""
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "generation_failed" }}"
+                    } else {
+                        pendingPatchId = reply.patchId
+                        if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                        approveBox.isChecked = false
+                        controller.onUserApprovalChanged(false, false)
+                        runBtn.isEnabled = false
+                        diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } +
+                            "\n\nReview the diff, then tap Approve & apply patch."
+                    }
+                }
+            }
+        }
+
+        approvePatchBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            if (pendingPatchId.isBlank()) {
+                diffText.text = "Generate and review a diff preview before applying."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val patchId = pendingPatchId
+            diffText.text = "Applying the explicitly approved patch..."
+            executor.execute {
+                val reply = transport.pocketApprovePatch(wid, patchId, true)
+                runOnUiThread {
+                    pendingPatchId = ""
+                    if (!reply.ok) {
+                        diffText.text = "Blocked: ${reply.reason}"
+                    } else {
+                        if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                        approveBox.isChecked = false
+                        controller.onUserApprovalChanged(false, false)
+                        runBtn.isEnabled = false
+                        diffText.text = "Patch applied and verified (${reply.newSha256.take(12)}). " +
+                            "An edit clears run approval: check the approval box again before running tests."
+                    }
+                }
+            }
+        }
+
+        runTestsBtn.setOnClickListener {
+            val inspection = controller.activeInspection ?: return@setOnClickListener
+            if (!approveBox.isChecked) {
+                receiptText.text = "Blocked: check the run approval box first."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                receiptText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val pacingInput = readDevicePacingInput()
+            receiptText.text = "Running project tests in a background job..."
+            executor.execute {
+                transport.pocketDeviceState(
+                    pacingInput.thermalStatus,
+                    pacingInput.batteryPercent,
+                    pacingInput.charging,
+                )
+                val approved = transport.pocketApproveRun(
+                    inspection.workspaceId,
+                    true,
+                    inspection.dependencyDownloadApproved,
+                )
+                if (!approved.ok) {
+                    runOnUiThread {
+                        receiptText.text = "Blocked: ${approved.reason.ifBlank { approved.blockReason }}"
+                    }
+                    return@execute
+                }
+                val reply = transport.pocketRunTests(inspection.workspaceId, 0, "")
+                runOnUiThread {
+                    if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                    val status = reply.testStatus.ifBlank { reply.status }.ifBlank { reply.reason }
+                    receiptText.text =
+                        "Tests: $status | exit=${reply.exitCode} | ${reply.durationSeconds}s\n" +
+                            reply.stdoutLog + "\n" + reply.stderrLog
+                }
+            }
+        }
+
+        fixBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            if (activeTaskId.isBlank()) {
+                diffText.text = "Generate and run a task first."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val taskId = activeTaskId
+            diffText.text = "Preparing one bounded fix from the real failure output..."
+            executor.execute {
+                val reply = transport.pocketTaskFix(wid, taskId)
+                runOnUiThread {
+                    if (!reply.ok) {
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "fix_failed" }}"
+                    } else {
+                        pendingPatchId = reply.patchId
+                        if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                        diffText.text = reply.diffText.ifBlank { "No file changes in this fix." } +
+                            "\n\nReview the fix diff, then tap Approve & apply patch."
+                    }
+                }
+            }
+        }
+
+        taskStatusBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val transport = pocketTransport() ?: run {
+                receiptText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            executor.execute {
+                val reply = transport.pocketTaskStatus(wid, activeTaskId)
+                runOnUiThread {
+                    receiptText.text = if (reply.ok) {
+                        "Task: ${reply.status}\n${reply.stateText}"
+                    } else {
+                        "Blocked: ${reply.reason}"
+                    }
+                }
+            }
+        }
+
+        stopTestsBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val transport = pocketTransport() ?: run {
+                receiptText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            executor.execute {
+                val reply = transport.pocketTestControl(wid, "stop", "")
+                runOnUiThread {
+                    receiptText.text = if (reply.ok) {
+                        "Tests: ${reply.testStatus.ifBlank { "stopped" }}"
+                    } else {
+                        "Blocked: ${reply.reason}"
                     }
                 }
             }

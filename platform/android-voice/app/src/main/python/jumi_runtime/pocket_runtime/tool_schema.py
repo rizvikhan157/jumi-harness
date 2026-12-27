@@ -33,6 +33,12 @@ _QUERY = ArgSpec("string", min_len=1, max_len=128)
 _SHA = ArgSpec("string", required=False, min_len=1, max_len=40, pattern=r"^[0-9a-fA-F]{1,40}$")
 _REV = ArgSpec("string", required=False, min_len=1, max_len=64, pattern=r"^[A-Za-z0-9._/-]+$")
 _ACTION = ArgSpec("string", min_len=1, max_len=20, enum=("pause", "resume", "stop", "take_control"))
+_HEX_SUFFIX = r"^[0-9a-f]{8,32}$"
+_PATCH_ID = ArgSpec("string", min_len=8, max_len=32, pattern=_HEX_SUFFIX)
+_TASK_ID = ArgSpec("string", required=False, min_len=8, max_len=32, pattern=_HEX_SUFFIX)
+_INSTRUCTION = ArgSpec("string", min_len=1, max_len=2000)
+_AGENT_ID = ArgSpec("string", required=False, min_len=1, max_len=40, pattern=r"^[A-Za-z0-9_.:-]+$")
+_JOB_ID = ArgSpec("string", required=False, min_len=8, max_len=32, pattern=_HEX_SUFFIX)
 
 TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
     "pocket_list_files": {"workspace_id": _ID},
@@ -84,7 +90,61 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
         ),
         "user_confirmed": ArgSpec("boolean", required=True),
     },
+    "pocket_generate_patch": {
+        "workspace_id": _ID,
+        "instruction": _INSTRUCTION,
+        "max_files": ArgSpec("integer", required=False, minimum=1, maximum=8),
+    },
+    "pocket_task_fix": {"workspace_id": _ID, "task_id": _TASK_ID},
+    "pocket_approve_patch": {
+        "workspace_id": _ID,
+        "patch_id": _PATCH_ID,
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_run_tests": {
+        "workspace_id": _ID,
+        "timeout_seconds": ArgSpec("integer", required=False, minimum=1, maximum=120),
+        "agent_id": _AGENT_ID,
+    },
+    "pocket_test_control": {"workspace_id": _ID, "action": _ACTION, "job_id": _JOB_ID},
+    "pocket_task_status": {"workspace_id": _ID, "task_id": _TASK_ID},
 }
+
+_EDIT_REPLACEMENT = ArgSpec("string", min_len=0, max_len=256 * 1024)
+
+# The only tool calls a generation model may emit.  There is deliberately no
+# apply/edit-on-disk tool: a model can plan, read and propose a replacement,
+# but only the explicit user-approval gate can apply a previewed patch.
+GENERATION_TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
+    "pocket_gen_plan": {
+        "summary": ArgSpec("string", min_len=1, max_len=2000),
+        "targets_json": ArgSpec("string", min_len=2, max_len=2000),
+    },
+    "pocket_gen_read_file": {"relative_path": _REL_PATH},
+    "pocket_gen_propose_edit": {
+        "relative_path": _REL_PATH,
+        "replacement": _EDIT_REPLACEMENT,
+        "explanation": ArgSpec("string", required=False, min_len=0, max_len=1000),
+    },
+    "pocket_gen_answer": {"text": ArgSpec("string", min_len=1, max_len=4000)},
+}
+
+GENERATION_TOOL_DOCS: list[dict[str, object]] = [
+    {
+        "name": "pocket_gen_plan",
+        "arguments": {"summary": "string", "targets_json": "JSON array of relative paths"},
+    },
+    {"name": "pocket_gen_read_file", "arguments": {"relative_path": "string"}},
+    {
+        "name": "pocket_gen_propose_edit",
+        "arguments": {
+            "relative_path": "string",
+            "replacement": "string (full new file content)",
+            "explanation": "string (optional)",
+        },
+    },
+    {"name": "pocket_gen_answer", "arguments": {"text": "string"}},
+]
 
 
 @dataclass(frozen=True)
@@ -105,7 +165,7 @@ def _type_ok(spec: ArgSpec, value: Any) -> bool:
     return False
 
 
-def validate_tool_call(call: Any) -> ToolCallVerdict:
+def _validate(call: Any, specs: dict[str, dict[str, ArgSpec]]) -> ToolCallVerdict:
     if not isinstance(call, dict):
         return ToolCallVerdict(False, "", "tool_call_not_object", {})
     extra = set(call) - {"tool", "arguments"}
@@ -114,7 +174,7 @@ def validate_tool_call(call: Any) -> ToolCallVerdict:
     tool = call.get("tool")
     if type(tool) is not str or not tool:
         return ToolCallVerdict(False, "", "missing_tool", {})
-    spec = TOOL_SPECS.get(tool)
+    spec = specs.get(tool)
     if spec is None:
         return ToolCallVerdict(False, str(tool), "unknown_tool", {})
     args = call.get("arguments", {})
@@ -150,6 +210,14 @@ def validate_tool_call(call: Any) -> ToolCallVerdict:
     return ToolCallVerdict(True, tool, "ok", normalized)
 
 
+def validate_tool_call(call: Any) -> ToolCallVerdict:
+    return _validate(call, TOOL_SPECS)
+
+
+def validate_generation_tool_call(call: Any) -> ToolCallVerdict:
+    return _validate(call, GENERATION_TOOL_SPECS)
+
+
 @dataclass(frozen=True)
 class ToolOutcome:
     ok: bool
@@ -171,10 +239,19 @@ class ToolOutcome:
 class PocketToolExecutor:
     """Schema gate + strict dispatch table + correctness counters."""
 
-    def __init__(self, handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]]) -> None:
-        missing = set(TOOL_SPECS) - set(handlers)
+    def __init__(
+        self,
+        handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]],
+        *,
+        specs: dict[str, dict[str, ArgSpec]] | None = None,
+    ) -> None:
+        self._specs = TOOL_SPECS if specs is None else specs
+        missing = set(self._specs) - set(handlers)
         if missing:
             raise ValueError("missing_tool_handlers:" + ",".join(sorted(missing)))
+        unknown = set(handlers) - set(self._specs)
+        if unknown:
+            raise ValueError("unknown_tool_handlers:" + ",".join(sorted(unknown)))
         self._handlers = dict(handlers)
         self._attempts = 0
         self._accepted = 0
@@ -183,9 +260,16 @@ class PocketToolExecutor:
         self._executed_failed = 0
         self._rejection_reasons: dict[str, int] = {}
 
+    def record_rejection(self, reason: str, *, tool: str = "") -> None:
+        """Count a pre-parse rejection (e.g. model text that is not a tool call)."""
+        self._attempts += 1
+        self._rejected += 1
+        code = str(reason or "rejected")[:64]
+        self._rejection_reasons[code] = self._rejection_reasons.get(code, 0) + 1
+
     def execute(self, call: Any) -> ToolOutcome:
         self._attempts += 1
-        verdict = validate_tool_call(call)
+        verdict = _validate(call, self._specs)
         if not verdict.ok:
             self._rejected += 1
             self._rejection_reasons[verdict.reason] = self._rejection_reasons.get(verdict.reason, 0) + 1
