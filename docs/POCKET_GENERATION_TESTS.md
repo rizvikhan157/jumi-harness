@@ -15,22 +15,36 @@ Flow for a compatible cloned project:
    workspace reader before any model call.
 3. **Strict generation tool schema** — the model may only emit
    `pocket_gen_plan`, `pocket_gen_read_file`, `pocket_gen_propose_edit`,
+   `pocket_gen_propose_edits`, `pocket_gen_find_references`,
    `pocket_gen_answer`. There is deliberately **no apply tool** in the
    generation schema. Unknown tools, unknown args, missing fields, wrong types,
    oversize payloads, non-JSON replies and execute-time rejections (path escape,
-   read budget) are rejected fail-closed and counted
+   read budget, malformed edit batch) are rejected fail-closed and counted
    (`attempts/accepted/rejected/executed_ok/executed_failed`, rejection reasons).
-4. **Diff preview ALWAYS before apply** — a proposal becomes a persisted patch
-   record with `old_sha256`, `new_sha256` and a secret-scrubbed unified diff.
-   Nothing is written to the workspace at this stage.
-5. **Permission gate approval** — `approve_patch` requires
-   `user_confirmed = true`, a known previewed patch for that workspace, and a
-   still-matching `old_sha256` (stale previews are invalidated, never applied).
-   Applying reuses the existing confined atomic edit path and reindexes the
-   project.
-6. **Postcondition verification** — after apply the service re-reads the file,
-   checks the digest and content match the approved patch, and checks the
-   persisted index was rebuilt with the new file entry. Failure is reported as
+   The accept/reject set is 16 cases (`run_generation_tool_correctness`).
+4. **Diff preview ALWAYS before apply** — a proposal (one file via
+   `pocket_gen_propose_edit`, or a bounded batch via `pocket_gen_propose_edits`)
+   becomes ONE persisted patch record carrying a per-file list (`files[]` with
+   `relative_path`, `old_sha256`, `new_sha256`, scrubbed unified diff) plus
+   `diff_sha256`, `base_branch`, `base_head`. Nothing is written to the
+   workspace at this stage.
+5. **Permission gate approval bound to files + diff + branch + HEAD** —
+   `approve_patch` requires `user_confirmed = true`, a known previewed patch for
+   that workspace, every reviewed file still matching its `old_sha256` /
+   `new_sha256`, the `diff_sha256` unchanged, and the previewed branch/HEAD
+   unchanged. Any drift marks the patch `stale` and raises
+   (`edit_conflict_file_changed_since_preview`,
+   `edit_conflict_branch_or_head_changed_since_preview`,
+   `edit_conflict_diff_changed_since_preview`); nothing is written.
+   `reject_patch` marks it `rejected` through the same gate. Applying goes
+   through `apply_edits`: validate every file (confined path, no symlinks, sha,
+   size) → stage every temp file → swap all → roll every already-replaced file
+   back from captured bytes on any failure (`atomic_apply_failed_rolled_back`),
+   then reclassify/rescan and reindex once.
+6. **Postcondition verification** — after apply the service re-reads every
+   file, checks the digest and content match the approved patch, and checks the
+   persisted index was rebuilt with the new file entry (per-file rows plus
+   aggregated booleans). Failure is reported as
    `postcondition_verification_failed`, never as success.
 7. **Background test job** — persisted through the existing checkpointed job
    store (`kind = "test"`, steps `discover → run → finalize`). Pause / resume /
@@ -99,7 +113,7 @@ receipt; non-zero exit yields `failed`; a supported run that exits 0 yields
 ## Measurement extensions (`measure.py`)
 
 - `generation_tool_call_correctness` / `run_generation_tool_correctness()`:
-  fixed 12-case accept/reject set for the generation schema.
+  fixed 16-case accept/reject set for the generation schema.
 - `measure_generation_latency`: wall-clock of the real generation loop
   (plan + index read + patch proposal) on the named host only.
 - `measure_test_job_duration`: one real background test job with status,
@@ -134,3 +148,59 @@ fabricated.
 Simple file/clone/diff/status/index commands stay on the no-model fast path
 (`model_calls = 0`); those commands are unchanged and instruction text that is
 not a fast-path command escalates instead of being mistaken for one.
+
+The editor surface now also has a file tree (tap a file to open it), a
+multi-file change list with per-file diff buttons, an explicit
+"I reviewed this exact file set, diff, branch and HEAD" checkbox required
+before Approve, a Reject patch button, a Find usages lookup, and a confined
+Live preview pane (see below). The bridge functions are extended with
+`pocket_reject_patch`, `pocket_find_references`, `pocket_preview` and
+`pocket_task_text`, and generation replies carry `patch_files_json` (per-file
+change list) plus `branch`/`head`.
+
+## Cross-file references from the index
+
+`index.py` (index version 2) now stores a bounded cross-file reference graph:
+`references[] = {name, path, line, defined_in}` for identifiers that match a
+symbol defined in another file (own-file definitions, stopwords, binary files
+and oversize files are skipped; 20 refs/file, 4000 total; cached per file by
+mtime). `find_references(index, symbol)` returns definitions, references,
+files and counts. `select_relevant_files` scores files that reference a symbol
+named in the instruction, and the generation tool `pocket_gen_find_references`
+pulls referencing files into the bounded read context. Indexes written by
+older versions are treated as a cache miss and rebuilt.
+
+## Honest live preview
+
+`build_preview(workspace_id)` returns `status = ready` only for static web
+projects (`RepoCategory.STATIC_WEB`): the HTML entry file (`index.html` or the
+first `.html`) with same-workspace stylesheets inlined. The payload reports
+`inlined_styles`, `blocked_assets` and `scripts_blocked`. Every other project
+type is `status = blocked` with `preview_not_supported_for_<category>` and an
+empty `html` — never a fabricated preview. On the phone the preview WebView is
+hardened: JavaScript disabled, DOM storage off, file/content access off,
+`blockNetworkLoads`/`blockNetworkImage` on and `shouldInterceptRequest`
+returning an empty response for every subresource, so the preview cannot reach
+the network.
+
+## Voice / text task entry
+
+`run_text_task(text, workspace_id="")` (bridge `pocket_task_text`, hub intent
+`pocket_task_text` for text starting with `pocket task:` / `pocket:` / `পকেট:`)
+runs the no-model fast path first; anything else escalates into
+`generate_patch` for that workspace (explicit id, a workspace id named in the
+text, or the only known workspace). No workspace -> `workspace_required`; no
+model -> `generation_unavailable`. It only ever proposes a diff; applying still
+needs the explicit approval gate. The microphone fail-closed entry
+(`phone_control.voice_entry`) and permission gate are unchanged; voice actually
+reaching this path on a physical phone remains owner-device proof.
+
+## Remaining owner gates (not claimed here)
+
+- Own-model weights/training and default integration (generation fails closed
+  with `generation_unavailable` / `generation_slot_not_loaded` until a model or
+  the user's own adapter is plugged in).
+- Any live external-model benchmark or speed/parity claim on a phone.
+- Pixel/device proof of APK behaviour (this sandbox has no JDK/kotlinc/Android
+  SDK; CI builds both APKs and runs the Kotlin seat tests).
+- Live GitHub private-repo push proof (tests use local temp bare remotes only).

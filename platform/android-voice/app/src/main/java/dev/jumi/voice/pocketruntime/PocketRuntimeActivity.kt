@@ -8,6 +8,11 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.View
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -17,6 +22,7 @@ import dev.jumi.voice.JumiCoreBridge
 import dev.jumi.voice.JumiRuntime
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
 
 /**
@@ -32,6 +38,8 @@ class PocketRuntimeActivity : Activity() {
     // Two threads so the kill switch / stop button can act while a test job is
     // still inside the isolated runner on the other thread.
     private val executor = Executors.newFixedThreadPool(2)
+    private var previewWebView: WebView? = null
+    private var previewHardened = false
 
     private fun stateField(json: String, key: String): String {
         if (json.isBlank()) return ""
@@ -127,10 +135,22 @@ class PocketRuntimeActivity : Activity() {
         val pushPreviewBtn = findViewById<Button>(id("pocket_push_preview_button"))
         val pushBtn = findViewById<Button>(id("pocket_push_button"))
         val pushNetworkBox = findViewById<CheckBox>(id("pocket_push_network_checkbox"))
+        val changeListText = findViewById<TextView>(id("pocket_change_list_text"))
+        val changeListContainer = findViewById<LinearLayout>(id("pocket_change_list_container"))
+        val patchApprovalBox = findViewById<CheckBox>(id("pocket_patch_approval_checkbox"))
+        val rejectPatchBtn = findViewById<Button>(id("pocket_reject_patch_button"))
+        val fileTreeContainer = findViewById<LinearLayout>(id("pocket_file_tree_container"))
+        val referencesBtn = findViewById<Button>(id("pocket_references_button"))
+        val previewBtn = findViewById<Button>(id("pocket_preview_button"))
+        val previewCloseBtn = findViewById<Button>(id("pocket_preview_close_button"))
+        val previewStatusText = findViewById<TextView>(id("pocket_preview_status_text"))
+        val previewView = findViewById<WebView>(id("pocket_preview_webview"))
+        previewWebView = previewView
         var pendingEditSha = ""
         var pendingEditPath = ""
         var pendingEditText = ""
         var pendingPatchId = ""
+        var pendingPatchFiles: List<Pair<String, String>> = emptyList()
         var activeTaskId = ""
         var pendingCommitPreviewId = ""
         var pendingCommitPathsJson = ""
@@ -143,6 +163,87 @@ class PocketRuntimeActivity : Activity() {
             JSONArray(raw)
         } catch (t: Throwable) {
             JSONArray()
+        }
+
+        fun renderChangeList() {
+            changeListContainer.removeAllViews()
+            if (pendingPatchFiles.isEmpty()) {
+                changeListText.text = ""
+                return
+            }
+            changeListText.text = PocketChangeSet.summary(PocketChangeSet.fromDiffs(pendingPatchFiles))
+            for ((path, diff) in pendingPatchFiles) {
+                val row = Button(this)
+                row.text = path
+                row.isAllCaps = false
+                row.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                row.setOnClickListener {
+                    diffText.text = diff.ifBlank { "No textual difference for $path." }
+                }
+                changeListContainer.addView(row)
+            }
+        }
+
+        fun clearChangeSet() {
+            pendingPatchFiles = emptyList()
+            patchApprovalBox.isChecked = false
+            renderChangeList()
+        }
+
+        fun loadPatchFiles(filesJson: String) {
+            val arr = parseJsonArray(filesJson)
+            val files = mutableListOf<Pair<String, String>>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val path = obj.optString("relative_path", "")
+                if (path.isBlank()) continue
+                files.add(path to obj.optString("diff", ""))
+            }
+            pendingPatchFiles = files
+            patchApprovalBox.isChecked = false
+            renderChangeList()
+        }
+
+        fun populateFileTree(paths: List<String>) {
+            fileTreeContainer.removeAllViews()
+            for (path in paths.take(80)) {
+                val row = Button(this)
+                row.text = path
+                row.isAllCaps = false
+                row.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                row.setOnClickListener {
+                    filePathInput.setText(path)
+                    readFileBtn.performClick()
+                }
+                fileTreeContainer.addView(row)
+            }
+        }
+
+        fun hardenPreviewOnce() {
+            if (previewHardened) return
+            previewHardened = true
+            val settings = previewView.settings
+            settings.javaScriptEnabled = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.domStorageEnabled = false
+            settings.blockNetworkLoads = true
+            settings.blockNetworkImage = true
+            previewView.webViewClient = object : WebViewClient() {
+                // Every subresource request is refused: the preview can only
+                // render the HTML it was handed, never reach the network.
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse =
+                    WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
         }
 
         fun collectSelectedCommitPaths(): String {
@@ -237,6 +338,9 @@ class PocketRuntimeActivity : Activity() {
                     approveBox.isChecked = false
                     depsBox.isChecked = false
                     runBtn.isEnabled = false
+                    pendingPatchId = ""
+                    clearChangeSet()
+                    fileTreeContainer.removeAllViews()
                     pendingCommitPreviewId = ""
                     pendingCommitPathsJson = ""
                     pendingPushPreviewId = ""
@@ -297,6 +401,9 @@ class PocketRuntimeActivity : Activity() {
                     approveBox.isChecked = false
                     depsBox.isChecked = false
                     runBtn.isEnabled = false
+                    pendingPatchId = ""
+                    clearChangeSet()
+                    fileTreeContainer.removeAllViews()
                     pendingCommitPreviewId = ""
                     pendingCommitPathsJson = ""
                     pendingPushPreviewId = ""
@@ -319,8 +426,40 @@ class PocketRuntimeActivity : Activity() {
             executor.execute {
                 val reply = transport.pocketListFiles(wid)
                 runOnUiThread {
-                    diffText.text = if (reply.ok) parseStringArray(reply.filesJson).joinToString("\n")
-                    else "Blocked: ${reply.reason}"
+                    if (reply.ok) {
+                        val files = parseStringArray(reply.filesJson)
+                        populateFileTree(files)
+                        diffText.text = if (files.isEmpty()) "No files in this workspace."
+                        else "${files.size} files indexed. Tap a file in the tree to open it."
+                    } else {
+                        diffText.text = "Blocked: ${reply.reason}"
+                    }
+                }
+            }
+        }
+
+        referencesBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val symbol = searchInput.text.toString().trim()
+            if (symbol.isEmpty()) {
+                diffText.text = "Type a symbol name in the search box first."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            diffText.text = "Looking up usages of $symbol in the project index..."
+            executor.execute {
+                val reply = transport.pocketFindReferences(wid, symbol)
+                runOnUiThread {
+                    if (!reply.ok) {
+                        diffText.text = "Blocked: ${reply.reason}"
+                    } else {
+                        val lines = parseStringArray(reply.historyJson)
+                        diffText.text = if (lines.isEmpty()) "No definitions or usages of $symbol in the index."
+                        else "Usages of $symbol:\n" + lines.joinToString("\n")
+                    }
                 }
             }
         }
@@ -438,6 +577,7 @@ class PocketRuntimeActivity : Activity() {
                 runOnUiThread {
                     if (!reply.ok) {
                         pendingPatchId = ""
+                        clearChangeSet()
                         diffText.text = "Blocked: ${reply.reason.ifBlank { "generation_failed" }}"
                     } else {
                         pendingPatchId = reply.patchId
@@ -445,7 +585,13 @@ class PocketRuntimeActivity : Activity() {
                         approveBox.isChecked = false
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
-                        diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } +
+                        loadPatchFiles(reply.patchFilesJson)
+                        val baseNote = if (reply.branch.isNotBlank() || reply.head.isNotBlank()) {
+                            "\nBound to branch ${reply.branch.ifBlank { "(detached)" }} @ ${reply.head.take(7)}."
+                        } else {
+                            "\nSnapshot workspace (no Git history)."
+                        }
+                        diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } + baseNote +
                             "\n\nReview the diff, then tap Approve & apply patch."
                     }
                 }
@@ -454,8 +600,9 @@ class PocketRuntimeActivity : Activity() {
 
         approvePatchBtn.setOnClickListener {
             val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
-            if (pendingPatchId.isBlank()) {
-                diffText.text = "Generate and review a diff preview before applying."
+            val blocked = PocketChangeSet.gateBlockReason(pendingPatchId.isNotBlank(), patchApprovalBox.isChecked)
+            if (blocked != null) {
+                diffText.text = blocked
                 return@setOnClickListener
             }
             val transport = pocketTransport() ?: run {
@@ -463,11 +610,12 @@ class PocketRuntimeActivity : Activity() {
                 return@setOnClickListener
             }
             val patchId = pendingPatchId
-            diffText.text = "Applying the explicitly approved patch..."
+            diffText.text = "Applying the explicitly approved change set..."
             executor.execute {
                 val reply = transport.pocketApprovePatch(wid, patchId, true)
                 runOnUiThread {
                     pendingPatchId = ""
+                    clearChangeSet()
                     if (!reply.ok) {
                         diffText.text = "Blocked: ${reply.reason}"
                     } else {
@@ -475,8 +623,34 @@ class PocketRuntimeActivity : Activity() {
                         approveBox.isChecked = false
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
-                        diffText.text = "Patch applied and verified (${reply.newSha256.take(12)}). " +
+                        diffText.text = "Change set applied and verified (${reply.newSha256.take(12)}). " +
                             "An edit clears run approval: check the approval box again before running tests."
+                    }
+                }
+            }
+        }
+
+        rejectPatchBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val blocked = PocketChangeSet.rejectBlockReason(pendingPatchId.isNotBlank())
+            if (blocked != null) {
+                diffText.text = blocked
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val patchId = pendingPatchId
+            executor.execute {
+                val reply = transport.pocketRejectPatch(wid, patchId)
+                runOnUiThread {
+                    pendingPatchId = ""
+                    clearChangeSet()
+                    diffText.text = if (reply.ok) {
+                        "Patch rejected. Nothing was written to the workspace."
+                    } else {
+                        "Blocked: ${reply.reason}"
                     }
                 }
             }
@@ -553,10 +727,12 @@ class PocketRuntimeActivity : Activity() {
                 val reply = transport.pocketTaskFix(wid, taskId)
                 runOnUiThread {
                     if (!reply.ok) {
+                        clearChangeSet()
                         diffText.text = "Blocked: ${reply.reason.ifBlank { "fix_failed" }}"
                     } else {
                         pendingPatchId = reply.patchId
                         if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                        loadPatchFiles(reply.patchFilesJson)
                         diffText.text = reply.diffText.ifBlank { "No file changes in this fix." } +
                             "\n\nReview the fix diff, then tap Approve & apply patch."
                     }
@@ -916,6 +1092,38 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        previewBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val transport = pocketTransport() ?: run {
+                previewStatusText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            previewStatusText.text = "Checking whether this project type can be previewed..."
+            executor.execute {
+                val reply = transport.pocketPreview(wid)
+                runOnUiThread {
+                    if (!reply.ok) {
+                        previewView.visibility = View.GONE
+                        val detail = reply.blockReason.ifBlank { reply.reason.ifBlank { "preview_not_supported" } }
+                        previewStatusText.text = "Preview blocked: ${reply.reason.ifBlank { "unsupported" }}\n$detail"
+                    } else {
+                        hardenPreviewOnce()
+                        previewView.loadDataWithBaseURL("about:blank", reply.fileContent, "text/html", "utf-8", null)
+                        previewView.visibility = View.VISIBLE
+                        previewStatusText.text = "Live preview (${reply.category.ifBlank { "static_html" }})" +
+                            previewMeta(reply.filesJson) +
+                            "\nJavaScript is disabled and network requests are blocked in this preview."
+                    }
+                }
+            }
+        }
+
+        previewCloseBtn.setOnClickListener {
+            previewView.loadDataWithBaseURL("about:blank", "", "text/html", "utf-8", null)
+            previewView.visibility = View.GONE
+            previewStatusText.text = ""
+        }
+
         val runJobControl: (String) -> Unit = { action ->
             val wid = controller.activeInspection?.workspaceId
             if (wid == null) {
@@ -985,7 +1193,25 @@ class PocketRuntimeActivity : Activity() {
         if (s.blockReason.isNotBlank()) appendLine("Status: ${s.blockReason}")
     }
 
+    private fun previewMeta(json: String): String {
+        if (json.isBlank()) return ""
+        return try {
+            val obj = JSONObject(json)
+            val parts = mutableListOf<String>()
+            val entry = obj.optString("entry_path", "")
+            if (entry.isNotBlank()) parts.add("entry $entry")
+            if (obj.optBoolean("scripts_blocked", false)) parts.add("scripts disabled")
+            val blocked = obj.optJSONArray("blocked_assets")?.length() ?: 0
+            if (blocked > 0) parts.add("$blocked external assets not loaded")
+            if (parts.isEmpty()) "" else " | " + parts.joinToString(", ")
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
     override fun onDestroy() {
+        previewWebView?.destroy()
+        previewWebView = null
         executor.shutdownNow()
         super.onDestroy()
     }

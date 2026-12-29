@@ -25,11 +25,13 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .classifier import SupportLevel
+from .classifier import RepoCategory, SupportLevel
 from .codeloop import (
     GENERATION_TOOL_DOCS,
     MAX_INSTRUCTION_CHARS,
     MAX_MODEL_CALLS,
+    MAX_PROPOSED_FILES,
+    EditPayloadError,
     GenerationFailed,
     GenerationSlot,
     GenerationUnavailable,
@@ -40,6 +42,7 @@ from .codeloop import (
     generation_executor,
     new_hex_id,
     now_ts,
+    parse_edits_payload,
     parse_model_proposal,
     select_relevant_files,
 )
@@ -59,7 +62,7 @@ from .gitengine import (
 )
 from .gitguard import analyze_candidate
 from .importer import ImportAssessment, PocketRepoImporter
-from .index import WorkspaceIndexStore, search_index
+from .index import WorkspaceIndexStore, find_references as index_find_references, search_index
 from .isolated_runner import infer_toolchain
 from .jobs import JobControlError, PocketJob, PocketJobRunner, PocketJobStore
 from .pacing import DeviceState, PacingDecision, ThermalPacer, parse_device_state_payload
@@ -2051,6 +2054,11 @@ class PocketRuntimeService:
         index = self.workspace_index(workspace_id)
         return search_index(index, query, limit=limit)
 
+    def find_references(self, workspace_id: str, symbol: str, *, limit: int = 50) -> dict[str, Any]:
+        """Resolve a symbol's definitions and cross-file references from the index."""
+        index = self.workspace_index(workspace_id)
+        return index_find_references(index, symbol, limit=limit)
+
     # -- workspace files (no-model fast path) ------------------------------
 
     def _file_path(self, workspace_id: str, relative_path: str) -> tuple[ImportAssessment, Path]:
@@ -2128,28 +2136,125 @@ class PocketRuntimeService:
         self, workspace_id: str, relative_path: str, replacement: str,
         *, expected_sha256: str, user_confirmed: bool,
     ) -> str:
+        digests = self.apply_edits(
+            workspace_id,
+            [
+                {
+                    "relative_path": relative_path,
+                    "replacement": replacement,
+                    "expected_sha256": expected_sha256,
+                }
+            ],
+            user_confirmed=user_confirmed,
+        )
+        return digests[0]
+
+    @staticmethod
+    def _drop_staged(staged: list[dict[str, Any]], key: str = "tmp") -> None:
+        for item in staged:
+            tmp = item.get(key)
+            if not tmp:
+                continue
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            item[key] = ""
+
+    def _rollback_edits(self, staged: list[dict[str, Any]]) -> bool:
+        """Best-effort restore of every file this set already replaced."""
+        restored = True
+        for item in staged:
+            if not item.get("replaced"):
+                continue
+            tmp_name = ""
+            try:
+                fd, tmp_name = tempfile.mkstemp(prefix=".jumi-rollback-", dir=str(item["path"].parent))
+                with os.fdopen(fd, "wb") as out:
+                    out.write(item["backup"])
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(tmp_name, item["path"])
+            except OSError:
+                restored = False
+            finally:
+                if tmp_name:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+        return restored
+
+    def apply_edits(
+        self,
+        workspace_id: str,
+        edits: list[dict[str, Any]],
+        *,
+        user_confirmed: bool,
+    ) -> list[str]:
+        """Confined atomic multi-file apply: verify every file, then swap all or none.
+
+        Phase 1 validates every path (workspace-confined, no symlinks), every
+        expected sha256 and every size before anything is written.  Phase 2
+        stages every replacement in a sibling temp file.  Phase 3 swaps them in
+        and rolls every already-replaced file back from its captured bytes on
+        any failure, so a multi-file patch never lands half-applied.  Scans and
+        the index refresh run once, after the whole set is on disk.
+        """
         if not user_confirmed:
             raise PermissionError("explicit_edit_approval_required")
-        assessment, path = self._file_path(workspace_id, relative_path)
-        old, actual_sha = self.read_file(workspace_id, relative_path)
-        if actual_sha != expected_sha256:
-            raise RuntimeError("edit_conflict_file_changed_since_preview")
-        del old
-        payload = replacement.encode("utf-8")
-        if len(payload) > 512 * 1024:
-            raise ValueError("replacement_too_large")
-        fd, tmp_name = tempfile.mkstemp(prefix=".jumi-edit-", dir=str(path.parent))
+        assessment = self._require(workspace_id)
+        if not isinstance(edits, list) or not edits or len(edits) > MAX_PROPOSED_FILES:
+            raise ValueError("invalid_edit_set")
+        staged: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
+        for raw in edits:
+            if not isinstance(raw, dict):
+                raise ValueError("invalid_edit_set")
+            rel = raw.get("relative_path")
+            replacement = raw.get("replacement")
+            expected = raw.get("expected_sha256")
+            if type(rel) is not str or type(replacement) is not str or type(expected) is not str:
+                raise ValueError("invalid_edit_set")
+            if rel in seen_paths:
+                raise ValueError("duplicate_edit_path")
+            seen_paths.add(rel)
+            _assessment, path = self._file_path(workspace_id, rel)
+            _old, actual_sha = self.read_file(workspace_id, rel)
+            if actual_sha != expected:
+                raise RuntimeError("edit_conflict_file_changed_since_preview")
+            payload = replacement.encode("utf-8")
+            if len(payload) > 512 * 1024:
+                raise ValueError("replacement_too_large")
+            staged.append(
+                {
+                    "relative_path": rel,
+                    "path": path,
+                    "payload": payload,
+                    "backup": path.read_bytes(),
+                    "replaced": False,
+                    "tmp": "",
+                }
+            )
+        # Stage every temp file before touching any real file.
         try:
-            with os.fdopen(fd, "wb") as out:
-                out.write(payload)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(tmp_name, path)
-        finally:
-            try:
-                os.unlink(tmp_name)
-            except FileNotFoundError:
-                pass
+            for item in staged:
+                fd, tmp_name = tempfile.mkstemp(prefix=".jumi-edit-", dir=str(item["path"].parent))
+                item["tmp"] = tmp_name
+                with os.fdopen(fd, "wb") as out:
+                    out.write(item["payload"])
+                    out.flush()
+                    os.fsync(out.fileno())
+            for item in staged:
+                os.replace(item["tmp"], item["path"])
+                item["tmp"] = ""
+                item["replaced"] = True
+        except BaseException as exc:
+            self._drop_staged(staged)
+            rolled_back = self._rollback_edits(staged)
+            if not rolled_back:
+                raise RuntimeError("atomic_apply_rollback_failed") from exc
+            raise RuntimeError("atomic_apply_failed_rolled_back") from exc
         # Re-run scans after an approved edit so the displayed risk report cannot go stale.
         from .classifier import classify_repository
         from .security_report import scan_repository_security
@@ -2163,7 +2268,7 @@ class PocketRuntimeService:
         )
         self._assessments[workspace_id] = updated
         self.indexes.build_and_save(workspace_id, updated.workspace_path)
-        return hashlib.sha256(payload).hexdigest()
+        return [hashlib.sha256(item["payload"]).hexdigest() for item in staged]
 
     # -- egress ------------------------------------------------------------
 
@@ -2306,7 +2411,7 @@ class PocketRuntimeService:
         )
         ctx: dict[str, Any] = {
             "plan": None,
-            "proposed": None,
+            "proposals": [],
             "answer": "",
             "extra_reads": [],
             "reads": 0,
@@ -2314,6 +2419,32 @@ class PocketRuntimeService:
             "model_calls": 0,
             "last_reason": "",
         }
+
+        def build_entry(rel: str, replacement: str, explanation: str) -> dict[str, Any]:
+            old_sha, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
+            return {
+                "relative_path": rel,
+                "replacement": replacement,
+                "old_sha256": old_sha,
+                "new_sha256": new_sha,
+                "diff": scrub_text(diff, max_chars=128 * 1024),
+                "diff_characters": len(diff),
+                "explanation": scrub_text(explanation or "", max_chars=1000),
+            }
+
+        def store_entries(entries: list[dict[str, Any]]) -> None:
+            for entry in entries:
+                existing = next(
+                    (p for p in ctx["proposals"] if p["relative_path"] == entry["relative_path"]),
+                    None,
+                )
+                if existing is not None:
+                    existing.clear()
+                    existing.update(entry)
+                else:
+                    if len(ctx["proposals"]) >= MAX_PROPOSED_FILES:
+                        raise ValueError("proposal_limit_exceeded")
+                    ctx["proposals"].append(entry)
 
         def handle_plan(args: dict[str, Any]) -> dict[str, Any]:
             try:
@@ -2342,22 +2473,57 @@ class PocketRuntimeService:
             return {"relative_path": rel, "sha256": digest, "characters": len(content)}
 
         def handle_propose(args: dict[str, Any]) -> dict[str, Any]:
-            rel = args["relative_path"]
-            replacement = args["replacement"]
-            old_sha, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
-            ctx["proposed"] = {
-                "relative_path": rel,
-                "replacement": replacement,
-                "old_sha256": old_sha,
-                "new_sha256": new_sha,
-                "diff": scrub_text(diff, max_chars=128 * 1024),
-                "explanation": scrub_text(args.get("explanation") or "", max_chars=1000),
-            }
+            entry = build_entry(args["relative_path"], args["replacement"], args.get("explanation") or "")
+            store_entries([entry])
             return {
-                "relative_path": rel,
-                "old_sha256": old_sha,
-                "new_sha256": new_sha,
-                "diff_characters": len(diff),
+                "relative_path": entry["relative_path"],
+                "old_sha256": entry["old_sha256"],
+                "new_sha256": entry["new_sha256"],
+                "diff_characters": entry["diff_characters"],
+                "file_count": len(ctx["proposals"]),
+            }
+
+        def handle_propose_edits(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                edits = parse_edits_payload(args["edits_json"])
+            except EditPayloadError as exc:
+                raise ValueError(exc.code) from exc
+            # Validate and preview every file first: one bad path rejects the
+            # whole batch, so a partial change set is never recorded.
+            entries: list[dict[str, Any]] = []
+            for edit in edits:
+                explanation = edit.get("explanation") or args.get("explanation") or ""
+                entries.append(build_entry(edit["relative_path"], edit["replacement"], explanation))
+            store_entries(entries)
+            return {
+                "recorded": len(entries),
+                "files": [e["relative_path"] for e in entries],
+                "file_count": len(ctx["proposals"]),
+            }
+
+        def handle_find_references(args: dict[str, Any]) -> dict[str, Any]:
+            result = self.find_references(workspace_id, args["symbol"], limit=25)
+            # Pull the referencing files into the bounded read context so the
+            # model sees its callers without an extra round trip.
+            known = {item.relative_path for item in relevant} | {
+                item.relative_path for item in ctx["extra_reads"]
+            }
+            for rel in result.get("files") or []:
+                if rel in known or ctx["reads"] >= 2:
+                    continue
+                try:
+                    content, digest = self.read_file(workspace_id, rel, max_bytes=256 * 1024)
+                except (OSError, ValueError):
+                    continue
+                ctx["reads"] += 1
+                ctx["extra_reads"].append(RelevantFile(rel, content[:8000], digest))
+                known.add(rel)
+            return {
+                "symbol": result["symbol"],
+                "definitions": result["definitions"][:10],
+                "references": result["references"][:15],
+                "reference_count": result["reference_count"],
+                "files": result["files"][:10],
             }
 
         def handle_answer(args: dict[str, Any]) -> dict[str, Any]:
@@ -2369,6 +2535,8 @@ class PocketRuntimeService:
                 "pocket_gen_plan": handle_plan,
                 "pocket_gen_read_file": handle_read,
                 "pocket_gen_propose_edit": handle_propose,
+                "pocket_gen_propose_edits": handle_propose_edits,
+                "pocket_gen_find_references": handle_find_references,
                 "pocket_gen_answer": handle_answer,
             }
         )
@@ -2401,7 +2569,11 @@ class PocketRuntimeService:
                     ctx["last_reason"] = parse_reason
                     continue
                 outcome = executor.execute(call)
-                if outcome.ok and outcome.tool in ("pocket_gen_propose_edit", "pocket_gen_answer"):
+                if outcome.ok and outcome.tool in (
+                    "pocket_gen_propose_edit",
+                    "pocket_gen_propose_edits",
+                    "pocket_gen_answer",
+                ):
                     break
                 ctx["last_reason"] = outcome.reason if not outcome.ok else ""
         finally:
@@ -2413,10 +2585,21 @@ class PocketRuntimeService:
             "schema_rejections": int(stats.get("rejected", 0)),
             "relevant_files": [item.as_dict() for item in relevant],
         }
-        if ctx["proposed"] is not None:
+        if ctx["proposals"]:
+            files = [
+                {
+                    "relative_path": p["relative_path"],
+                    "replacement": p["replacement"],
+                    "old_sha256": p["old_sha256"],
+                    "new_sha256": p["new_sha256"],
+                    "diff": p["diff"],
+                    "explanation": p["explanation"],
+                }
+                for p in ctx["proposals"]
+            ]
             return {
                 "kind": "patch",
-                "proposed": ctx["proposed"],
+                "proposed": {"files": files},
                 "plan": ctx["plan"],
                 "meta": meta,
                 "model_label": label,
@@ -2452,17 +2635,42 @@ class PocketRuntimeService:
             self.tasks.save(task["task_id"], task)
             raise GenerationFailed("no_patch_proposed")
         proposed = outcome["proposed"]
+        files = proposed.get("files") or []
+        if not files:
+            raise GenerationFailed("no_patch_proposed")
         patch_id = new_hex_id()
+        binding = self._git_binding(str(task["workspace_id"]))
+        combined_diff = "".join(str(f["diff"]) for f in files)
+        first = files[0]
         patch = {
             "patch_id": patch_id,
             "task_id": task["task_id"],
             "workspace_id": task["workspace_id"],
-            "relative_path": proposed["relative_path"],
-            "replacement": proposed["replacement"],
-            "old_sha256": proposed["old_sha256"],
-            "new_sha256": proposed["new_sha256"],
-            "diff": proposed["diff"],
-            "explanation": proposed["explanation"],
+            # Single-file fields stay at the top level for older readers.
+            "relative_path": first["relative_path"],
+            "replacement": first["replacement"],
+            "old_sha256": first["old_sha256"],
+            "new_sha256": first["new_sha256"],
+            "diff": combined_diff[:128 * 1024],
+            "diff_sha256": self._diff_digest(files),
+            "explanation": first["explanation"],
+            "files": [
+                {
+                    "relative_path": f["relative_path"],
+                    "replacement": f["replacement"],
+                    "old_sha256": f["old_sha256"],
+                    "new_sha256": f["new_sha256"],
+                    "diff": f["diff"],
+                    "explanation": f["explanation"],
+                }
+                for f in files
+            ],
+            "file_count": len(files),
+            # Approval is bound to the branch/HEAD the diff was previewed on;
+            # a later checkout or commit makes the preview stale.
+            "is_git": bool(binding["is_git"]),
+            "base_branch": str(binding["branch"]),
+            "base_head": str(binding["head"]),
             "plan": outcome.get("plan"),
             "round_no": int(round_no),
             "kind": kind,
@@ -2478,14 +2686,54 @@ class PocketRuntimeService:
         task["latest_patch_id"] = patch_id
         task["status"] = "fix_patch_ready" if kind == "fix" else "patch_ready"
         task.setdefault("events", []).append(
-            {"stage": f"generate_{kind}", "status": "diff_ready", "patch_id": patch_id}
+            {
+                "stage": f"generate_{kind}",
+                "status": "diff_ready",
+                "patch_id": patch_id,
+                "files": len(files),
+            }
         )
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
         return self._generation_reply(task, patch)
 
     @staticmethod
+    def _diff_digest(files: list[dict[str, Any]]) -> str:
+        """Digest binding an approval to the exact reviewed file set and diffs."""
+        parts = [
+            f"{f.get('relative_path')}:{f.get('old_sha256')}:{f.get('new_sha256')}"
+            for f in files
+        ]
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+    def _git_binding(self, workspace_id: str) -> dict[str, Any]:
+        """Current branch/HEAD for a git workspace; non-git snapshots report is_git=False."""
+        assessment = self._require(workspace_id)
+        if not (assessment.workspace_path / ".git").is_dir():
+            return {"is_git": False, "branch": "", "head": ""}
+        try:
+            branches = self._repo(workspace_id).branches()
+        except GitError:
+            return {"is_git": True, "branch": "", "head": ""}
+        return {
+            "is_git": True,
+            "branch": str(branches.get("current") or ""),
+            "head": str(branches.get("head") or ""),
+        }
+
+    @staticmethod
     def _generation_reply(task: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+        files = list(patch.get("files") or [])
+        if not files:
+            files = [
+                {
+                    "relative_path": patch["relative_path"],
+                    "old_sha256": patch["old_sha256"],
+                    "new_sha256": patch["new_sha256"],
+                    "diff": patch.get("diff", ""),
+                    "explanation": patch.get("explanation", ""),
+                }
+            ]
         return {
             "status": str(task.get("status") or ""),
             "task_id": str(task["task_id"]),
@@ -2494,6 +2742,19 @@ class PocketRuntimeService:
             "diff_text": str(patch["diff"]),
             "old_sha256": str(patch["old_sha256"]),
             "new_sha256": str(patch["new_sha256"]),
+            "files": [
+                {
+                    "relative_path": str(f.get("relative_path") or ""),
+                    "old_sha256": str(f.get("old_sha256") or ""),
+                    "new_sha256": str(f.get("new_sha256") or ""),
+                    "diff": str(f.get("diff") or ""),
+                    "explanation": str(f.get("explanation") or ""),
+                }
+                for f in files
+            ],
+            "file_count": len(files),
+            "base_branch": str(patch.get("base_branch") or ""),
+            "base_head": str(patch.get("base_head") or ""),
             "kind": str(patch.get("kind") or ""),
             "round_no": int(patch.get("round_no") or 0),
             "model_label": str(patch.get("model_label") or ""),
@@ -2515,6 +2776,26 @@ class PocketRuntimeService:
             raise KeyError("unknown_task")
         return task
 
+    def _mark_interrupted(self, workspace_id: str) -> None:
+        """A killed app leaves a task in generating state; record it honestly."""
+        previous = self.tasks.latest_for_workspace(workspace_id)
+        if previous is None:
+            return
+        if str(previous.get("status")) not in ("planning", "generating", "fix_generating"):
+            return
+        previous["status"] = "interrupted"
+        previous.setdefault("events", []).append(
+            {"stage": "resume", "status": "blocked", "reason": "interrupted_before_proposal"}
+        )
+        previous["updated_ts"] = now_ts()
+        self.tasks.save(previous["task_id"], previous)
+
+    def _save_generation_failure(self, task: dict[str, Any], status: str, reason: str) -> None:
+        task["status"] = status
+        task.setdefault("events", []).append({"stage": "generate", "status": "blocked", "reason": reason})
+        task["updated_ts"] = now_ts()
+        self.tasks.save(task["task_id"], task)
+
     def generate_patch(self, workspace_id: str, instruction: str, *, max_files: int = 4) -> dict[str, Any]:
         """Plan, read index-selected files, generate a narrow patch and return its diff."""
         self._require(workspace_id)
@@ -2527,11 +2808,12 @@ class PocketRuntimeService:
         available, reason, _label = self.generation.availability()
         if not available:
             raise GenerationUnavailable(reason)
+        self._mark_interrupted(workspace_id)
         task = {
             "task_id": new_hex_id(),
             "workspace_id": workspace_id,
             "instruction": safe_instruction,
-            "status": "planning",
+            "status": "generating",
             "fix_rounds": 0,
             "patch_ids": [],
             "test_job_ids": [],
@@ -2541,10 +2823,20 @@ class PocketRuntimeService:
             "created_ts": now_ts(),
             "updated_ts": now_ts(),
         }
-        index = self.workspace_index(workspace_id)
-        outcome = self._generate_proposal(
-            workspace_id, safe_instruction, max_files=max_files, round_no=0, index=index
-        )
+        # Persist the checkpoint before any model call: an app kill mid-generation
+        # leaves a visible interrupted task and never a half-written patch.
+        self.tasks.save(task["task_id"], task)
+        try:
+            index = self.workspace_index(workspace_id)
+            outcome = self._generate_proposal(
+                workspace_id, safe_instruction, max_files=max_files, round_no=0, index=index
+            )
+        except GenerationUnavailable as exc:
+            self._save_generation_failure(task, "generation_unavailable", exc.code)
+            raise
+        except GenerationFailed as exc:
+            self._save_generation_failure(task, "no_patch_proposed", exc.code)
+            raise
         return self._finish_generation(task, outcome, round_no=0, kind="initial")
 
     def generate_fix(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
@@ -2574,16 +2866,44 @@ class PocketRuntimeService:
         task["status"] = "fix_generating"
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
-        index = self.workspace_index(workspace_id)
-        outcome = self._generate_proposal(
-            workspace_id,
-            str(task.get("instruction") or ""),
-            max_files=4,
-            failure_context=failure_context,
-            round_no=1,
-            index=index,
-        )
+        try:
+            index = self.workspace_index(workspace_id)
+            outcome = self._generate_proposal(
+                workspace_id,
+                str(task.get("instruction") or ""),
+                max_files=4,
+                failure_context=failure_context,
+                round_no=1,
+                index=index,
+            )
+        except GenerationUnavailable as exc:
+            self._save_generation_failure(task, "fix_generation_unavailable", exc.code)
+            raise
+        except GenerationFailed as exc:
+            self._save_generation_failure(task, "fix_failed", exc.code)
+            raise
         return self._finish_generation(task, outcome, round_no=1, kind="fix")
+
+    @staticmethod
+    def _patch_files(patch: dict[str, Any]) -> list[dict[str, Any]]:
+        """Normalize a patch record to its file list (older patches are single-file)."""
+        files = patch.get("files")
+        if isinstance(files, list) and files:
+            return [f for f in files if isinstance(f, dict) and f.get("relative_path")]
+        return [
+            {
+                "relative_path": str(patch.get("relative_path") or ""),
+                "replacement": str(patch.get("replacement") or ""),
+                "old_sha256": str(patch.get("old_sha256") or ""),
+                "new_sha256": str(patch.get("new_sha256") or ""),
+                "diff": str(patch.get("diff") or ""),
+                "explanation": str(patch.get("explanation") or ""),
+            }
+        ]
+
+    def _mark_stale(self, patch_id: str, patch: dict[str, Any]) -> None:
+        patch["status"] = "stale"
+        self.patches.save(str(patch_id), patch)
 
     def approve_patch(
         self,
@@ -2592,7 +2912,13 @@ class PocketRuntimeService:
         *,
         user_confirmed: bool = False,
     ) -> dict[str, Any]:
-        """Apply a previewed patch only after explicit approval, then verify + reindex."""
+        """Apply a previewed multi-file patch only after explicit approval.
+
+        Approval is bound to the exact reviewed file set (old/new sha256 +
+        diff digest) and to the branch/HEAD the diff was previewed on.  Any
+        drift makes the preview stale and nothing is written.  Apply is atomic
+        across all files, then reindexed and verified before success is claimed.
+        """
         if not user_confirmed:
             raise PermissionError("explicit_patch_approval_required")
         self._require(workspace_id)
@@ -2604,30 +2930,76 @@ class PocketRuntimeService:
             raise PermissionError("patch_workspace_mismatch")
         if patch.get("status") != "previewed":
             raise RuntimeError("patch_not_awaiting_approval")
-        rel = str(patch["relative_path"])
-        replacement = str(patch["replacement"])
-        old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
-        if old_sha != patch.get("old_sha256") or new_sha != patch.get("new_sha256"):
-            patch["status"] = "stale"
-            self.patches.save(str(patch_id), patch)
-            raise RuntimeError("edit_conflict_file_changed_since_preview")
-        digest = self.apply_edit(
-            workspace_id, rel, replacement, expected_sha256=old_sha, user_confirmed=True
-        )
-        assessment = self._require(workspace_id)
-        content, sha = self.read_file(workspace_id, rel)
-        index = self.indexes.load(workspace_id) or {}
+        files = self._patch_files(patch)
+        if not files:
+            self._mark_stale(patch_id, patch)
+            raise RuntimeError("patch_has_no_files")
+        # Stale check 1: branch/HEAD binding recorded at preview time.
+        binding = self._git_binding(workspace_id)
+        previewed_is_git = bool(patch.get("is_git")) if "is_git" in patch else None
+        if previewed_is_git is not None:
+            base_branch = str(patch.get("base_branch") or "")
+            base_head = str(patch.get("base_head") or "")
+            if previewed_is_git != bool(binding["is_git"]) or (
+                binding["is_git"]
+                and (base_branch != binding["branch"] or base_head != binding["head"])
+            ):
+                self._mark_stale(patch_id, patch)
+                raise RuntimeError("edit_conflict_branch_or_head_changed_since_preview")
+        # Stale check 2: the exact reviewed file set and diffs are unchanged.
+        expected_edits: list[dict[str, str]] = []
+        for f in files:
+            rel = str(f.get("relative_path") or "")
+            replacement = str(f.get("replacement") or "")
+            try:
+                old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
+            except (OSError, ValueError, KeyError):
+                self._mark_stale(patch_id, patch)
+                raise RuntimeError("edit_conflict_file_changed_since_preview")
+            if old_sha != f.get("old_sha256") or new_sha != f.get("new_sha256"):
+                self._mark_stale(patch_id, patch)
+                raise RuntimeError("edit_conflict_file_changed_since_preview")
+            expected_edits.append(
+                {"relative_path": rel, "replacement": replacement, "expected_sha256": old_sha}
+            )
+        if "diff_sha256" in patch and self._diff_digest(files) != patch.get("diff_sha256"):
+            self._mark_stale(patch_id, patch)
+            raise RuntimeError("edit_conflict_diff_changed_since_preview")
+        patch["files"] = files
         try:
-            mtime_ns = (assessment.workspace_path / rel).stat().st_mtime_ns
-        except OSError:
-            mtime_ns = -1
-        entry = (index.get("files") or {}).get(rel) or {}
+            digests = self.apply_edits(workspace_id, expected_edits, user_confirmed=True)
+        except RuntimeError as exc:
+            if "edit_conflict" in str(exc):
+                self._mark_stale(patch_id, patch)
+            raise
+        assessment = self._require(workspace_id)
+        index = self.indexes.load(workspace_id) or {}
+        per_file: list[dict[str, Any]] = []
+        for f, digest in zip(files, digests):
+            rel = str(f["relative_path"])
+            content, sha = self.read_file(workspace_id, rel)
+            try:
+                mtime_ns = (assessment.workspace_path / rel).stat().st_mtime_ns
+            except OSError:
+                mtime_ns = -1
+            entry = (index.get("files") or {}).get(rel) or {}
+            per_file.append(
+                {
+                    "relative_path": rel,
+                    "digest_matches": digest == f["new_sha256"],
+                    "content_sha_matches": sha == f["new_sha256"] and content == f["replacement"],
+                    "index_rebuilt": bool(entry) and int(entry.get("mtime_ns") or -1) == mtime_ns,
+                    "index_has_path": rel in (index.get("paths") or []),
+                }
+            )
         post = {
-            "digest_matches": digest == new_sha,
-            "content_sha_matches": sha == new_sha and content == replacement,
-            "index_rebuilt": bool(entry) and int(entry.get("mtime_ns") or -1) == mtime_ns,
-            "index_has_path": rel in (index.get("paths") or []),
+            "digest_matches": all(p["digest_matches"] for p in per_file),
+            "content_sha_matches": all(p["content_sha_matches"] for p in per_file),
+            "index_rebuilt": all(p["index_rebuilt"] for p in per_file),
+            "index_has_path": all(p["index_has_path"] for p in per_file),
             "index_file_count": int(index.get("file_count") or 0),
+            "file_count": len(per_file),
+            "files": per_file,
         }
         verified = bool(
             post["digest_matches"]
@@ -2651,23 +3023,72 @@ class PocketRuntimeService:
         task_id = str(patch.get("task_id") or "")
         if task is not None:
             task.setdefault("events", []).append(
-                {"stage": f"apply_{patch.get('kind')}", "status": "verified"}
+                {
+                    "stage": f"apply_{patch.get('kind')}",
+                    "status": "verified",
+                    "files": len(files),
+                }
             )
-            # apply_edit resets run approval by design: modified code needs a
+            # apply_edits resets run approval by design: modified code needs a
             # fresh explicit approval before the test runner may execute it.
             task["status"] = "fix_applied" if patch.get("kind") == "fix" else "applied"
             task["updated_ts"] = now_ts()
             self.tasks.save(task["task_id"], task)
+        first = files[0]
         return {
             "status": "applied",
             "patch_id": str(patch_id),
             "task_id": task_id,
-            "relative_path": rel,
-            "new_sha256": new_sha,
+            "relative_path": str(first["relative_path"]),
+            "new_sha256": str(first["new_sha256"]),
+            "files": [
+                {
+                    "relative_path": str(f["relative_path"]),
+                    "new_sha256": str(f["new_sha256"]),
+                }
+                for f in files
+            ],
+            "file_count": len(files),
             "verified": verified,
             "postcondition": post,
             "kind": str(patch.get("kind") or ""),
             "test": None,
+        }
+
+    def reject_patch(self, workspace_id: str, patch_id: str) -> dict[str, Any]:
+        """Explicit rejection through the approval gate: nothing is applied."""
+        self._require(workspace_id)
+        try:
+            patch = self.patches.load(str(patch_id))
+        except (KeyError, ValueError) as exc:
+            raise KeyError("unknown_patch") from exc
+        if patch.get("workspace_id") != workspace_id:
+            raise PermissionError("patch_workspace_mismatch")
+        if patch.get("status") != "previewed":
+            raise RuntimeError("patch_not_awaiting_approval")
+        patch["status"] = "rejected"
+        patch["rejected_ts"] = now_ts()
+        self.patches.save(str(patch_id), patch)
+        task_id = str(patch.get("task_id") or "")
+        if task_id:
+            try:
+                task = self.tasks.load(task_id)
+            except (KeyError, ValueError):
+                task = None
+            if task is not None:
+                task.setdefault("events", []).append(
+                    {"stage": f"reject_{patch.get('kind')}", "status": "rejected"}
+                )
+                if str(task.get("latest_patch_id") or "") == str(patch_id):
+                    task["status"] = "patch_rejected"
+                task["updated_ts"] = now_ts()
+                self.tasks.save(task["task_id"], task)
+        return {
+            "status": "rejected",
+            "patch_id": str(patch_id),
+            "task_id": task_id,
+            "relative_path": str(patch.get("relative_path") or ""),
+            "file_count": len(self._patch_files(patch)),
         }
 
     # -- background test job ------------------------------------------------
@@ -2750,6 +3171,151 @@ class PocketRuntimeService:
     def discover_tests(self, workspace_id: str) -> dict[str, Any]:
         assessment = self._require(workspace_id)
         return discover_test_plan(assessment.workspace_path, assessment.compatibility).as_dict()
+
+    # -- honest live preview ------------------------------------------------
+
+    @staticmethod
+    def _preview_entry(workspace: Path) -> Path | None:
+        root_index = workspace / "index.html"
+        if root_index.is_file() and not root_index.is_symlink():
+            return root_index
+        candidates: list[Path] = []
+        for path in sorted(workspace.rglob("*.html")):
+            parts = path.relative_to(workspace).parts
+            if any(part in {".git", ".tmp", "node_modules"} for part in parts):
+                continue
+            if path.is_symlink() or not path.is_file():
+                continue
+            candidates.append(path)
+        return candidates[0] if candidates else None
+
+    def _inline_local_styles(
+        self, base_dir: Path, workspace_root: Path, html: str
+    ) -> tuple[str, list[str], list[str]]:
+        """Inline same-workspace stylesheets; report what cannot be inlined."""
+        inlined: list[str] = []
+        skipped: list[str] = []
+        root = workspace_root.resolve()
+
+        def replace(match: re.Match[str]) -> str:
+            href = match.group(1).strip()
+            if not href or re.match(r"^(?:[a-z]+:|//)", href, re.IGNORECASE):
+                skipped.append(href[:200])
+                return match.group(0)
+            target = (base_dir / href.split("?")[0].split("#")[0]).resolve(strict=False)
+            try:
+                if not target.is_relative_to(root) or target.is_symlink() or not target.is_file():
+                    skipped.append(href[:200])
+                    return match.group(0)
+                if target.stat().st_size > 256 * 1024:
+                    skipped.append(href[:200])
+                    return match.group(0)
+                text = target.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                skipped.append(href[:200])
+                return match.group(0)
+            inlined.append(href[:200])
+            return f"<style data-jumi-inlined=\"{href[:120]}\">{text}</style>"
+
+        pattern = re.compile(
+            r"<link[^>]+rel=\"?stylesheet\"?[^>]*href=\"([^\"]+)\"[^>]*>", re.IGNORECASE
+        )
+        updated = pattern.sub(replace, html)
+        return updated, inlined, skipped
+
+    def build_preview(self, workspace_id: str) -> dict[str, Any]:
+        """Preview payload for project types the runtime genuinely supports.
+
+        Static web projects (HTML/CSS, no server, no JS network) preview as a
+        confined HTML document with local stylesheets inlined.  Everything
+        else is BLOCKED with the exact reason; no preview is ever fabricated.
+        """
+        assessment = self._require(workspace_id)
+        compat = assessment.compatibility
+        base = {
+            "workspace_id": workspace_id,
+            "category": compat.category.value,
+            "support_level": compat.support_level.value,
+            "network_allowed": False,
+            "personal_memory_access": False,
+            "credentials_access": False,
+        }
+        if compat.category != RepoCategory.STATIC_WEB or compat.support_level == SupportLevel.UNSUPPORTED:
+            return {
+                **base,
+                "status": "blocked",
+                "previewable": False,
+                "reason": f"preview_not_supported_for_{compat.category.value}",
+                "detail": (
+                    "Only static HTML/CSS projects can be previewed on-device without running "
+                    "a server. This project type is blocked instead of showing a fake preview."
+                ),
+                "kind": "none",
+                "entry_path": "",
+                "html": "",
+                "inlined_styles": [],
+                "blocked_assets": [],
+                "scripts_blocked": False,
+            }
+        entry = self._preview_entry(assessment.workspace_path)
+        if entry is None:
+            return {
+                **base,
+                "status": "blocked",
+                "previewable": False,
+                "reason": "preview_entry_not_found",
+                "detail": "No HTML entry file was found in this workspace.",
+                "kind": "none",
+                "entry_path": "",
+                "html": "",
+                "inlined_styles": [],
+                "blocked_assets": [],
+                "scripts_blocked": False,
+            }
+        rel = entry.relative_to(assessment.workspace_path).as_posix()
+        try:
+            html, _digest = self.read_file(workspace_id, rel, max_bytes=512 * 1024)
+        except (OSError, ValueError):
+            return {
+                **base,
+                "status": "blocked",
+                "previewable": False,
+                "reason": "preview_entry_unreadable",
+                "detail": "The HTML entry file is not readable UTF-8 text within the size limit.",
+                "kind": "none",
+                "entry_path": rel,
+                "html": "",
+                "inlined_styles": [],
+                "blocked_assets": [],
+                "scripts_blocked": False,
+            }
+        inline_parent = entry.parent
+        try:
+            inline_rel = inline_parent.relative_to(assessment.workspace_path).as_posix()
+        except ValueError:
+            inline_rel = ""
+        html, inlined, skipped = self._inline_local_styles(
+            inline_parent, assessment.workspace_path, html
+        )
+        has_scripts = bool(re.search(r"<script\b", html, re.IGNORECASE))
+        return {
+            **base,
+            "status": "ready",
+            "previewable": True,
+            "reason": "",
+            "detail": (
+                "Confined static preview. JavaScript is disabled and every network request is "
+                "blocked by the preview client; scripts and external assets are not executed."
+            ),
+            "kind": "static_html",
+            "entry_path": rel,
+            "base_dir": inline_rel,
+            "html": html,
+            "html_characters": len(html),
+            "inlined_styles": inlined,
+            "blocked_assets": skipped,
+            "scripts_blocked": has_scripts,
+        }
 
     def _normalize_execution(self, res: ExecutionResult, plan: TestPlan) -> dict[str, Any]:
         raw = res.status
@@ -3268,6 +3834,72 @@ class PocketRuntimeService:
         if self._fast is None:
             self._fast = FastPathDispatcher(self.tool_executor())
         return self._fast
+
+    def _resolve_text_workspace(self, text: str, explicit: str = "") -> str:
+        cards = self.list_workspaces()
+        ids = [card.workspace_id for card in cards if card.workspace_id]
+        if explicit:
+            return explicit if explicit in ids else ""
+        for wid in ids:
+            if wid and wid in text:
+                return wid
+        return ids[0] if len(ids) == 1 else ""
+
+    def run_text_task(self, text: str, workspace_id: str = "") -> dict[str, Any]:
+        """Voice/text task entry: fast path first, otherwise the same patch loop.
+
+        Simple file/clone/status/diff text stays on the deterministic no-model
+        fast path.  Anything else escalates into generate_patch, which only
+        proposes a diff behind the approval gate.  No model configured ->
+        fail closed with the exact reason; nothing is fabricated and nothing
+        is applied here.
+        """
+        raw = str(text or "").strip()
+        if not raw:
+            return {"route": "none", "status": "blocked", "reason": "empty_request"}
+        fast = self.fast_path().handle_text(raw)
+        if fast.handled:
+            return {
+                "route": "fast_path",
+                "status": "ok" if fast.ok else "blocked",
+                "reason": "" if fast.ok else fast.reason,
+                "tool": fast.tool,
+                "model_calls": 0,
+                "data": fast.data,
+            }
+        wid = self._resolve_text_workspace(raw, str(workspace_id or ""))
+        if not wid:
+            return {
+                "route": "needs_workspace",
+                "status": "blocked",
+                "reason": "workspace_required",
+                "workspaces": [card.workspace_id for card in self.list_workspaces()],
+            }
+        try:
+            reply = self.generate_patch(wid, raw)
+        except GenerationUnavailable as exc:
+            return {
+                "route": "generation",
+                "status": "blocked",
+                "reason": exc.code,
+                "workspace_id": wid,
+                "detail": "No generation model is loaded or configured. Nothing was proposed.",
+            }
+        except GenerationFailed as exc:
+            return {
+                "route": "generation",
+                "status": "blocked",
+                "reason": exc.code,
+                "workspace_id": wid,
+            }
+        except ValueError as exc:
+            return {
+                "route": "generation",
+                "status": "blocked",
+                "reason": str(exc) or "invalid_instruction",
+                "workspace_id": wid,
+            }
+        return {"route": "generation", "workspace_id": wid, "reason": "", **reply}
 
     # -- approval / run (unchanged gating) ---------------------------------
 

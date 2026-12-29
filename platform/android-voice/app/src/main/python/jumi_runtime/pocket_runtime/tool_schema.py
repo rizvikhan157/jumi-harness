@@ -111,6 +111,7 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
 }
 
 _EDIT_REPLACEMENT = ArgSpec("string", min_len=0, max_len=256 * 1024)
+_SYMBOL = ArgSpec("string", min_len=1, max_len=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # The only tool calls a generation model may emit.  There is deliberately no
 # apply/edit-on-disk tool: a model can plan, read and propose a replacement,
@@ -126,6 +127,16 @@ GENERATION_TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
         "replacement": _EDIT_REPLACEMENT,
         "explanation": ArgSpec("string", required=False, min_len=0, max_len=1000),
     },
+    # Multi-file change set: one strict call carrying a JSON array of
+    # {relative_path, replacement, explanation?}.  The array is parsed and
+    # merged into ONE approval-bound patch (all files applied atomically).
+    "pocket_gen_propose_edits": {
+        "edits_json": ArgSpec("string", min_len=2, max_len=512 * 1024),
+        "explanation": ArgSpec("string", required=False, min_len=0, max_len=1000),
+    },
+    # Cross-file lookup against the project index (callers of a symbol) so the
+    # model can pull dependent files into its context before editing.
+    "pocket_gen_find_references": {"symbol": _SYMBOL},
     "pocket_gen_answer": {"text": ArgSpec("string", min_len=1, max_len=4000)},
 }
 
@@ -143,6 +154,14 @@ GENERATION_TOOL_DOCS: list[dict[str, object]] = [
             "explanation": "string (optional)",
         },
     },
+    {
+        "name": "pocket_gen_propose_edits",
+        "arguments": {
+            "edits_json": 'JSON array of {"relative_path": string, "replacement": string, "explanation"?: string}',
+            "explanation": "string (optional)",
+        },
+    },
+    {"name": "pocket_gen_find_references", "arguments": {"symbol": "string"}},
     {"name": "pocket_gen_answer", "arguments": {"text": "string"}},
 ]
 

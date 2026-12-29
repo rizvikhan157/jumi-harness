@@ -1734,6 +1734,26 @@ object JumiRuntime {
                 ?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
 
+        override fun pocketRejectPatch(
+            workspaceId: String,
+            patchId: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_reject_patch", workspaceId, patchId)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketFindReferences(
+            workspaceId: String,
+            symbol: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_find_references", workspaceId, symbol)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketPreview(workspaceId: String): JumiCoreBridge.PocketReply =
+            wireMap("pocket_preview", workspaceId)?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
         override fun pocketRunTests(
             workspaceId: String,
             timeoutSeconds: Int,

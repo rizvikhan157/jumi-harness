@@ -5940,8 +5940,45 @@ def _pocket_scrub():
     return scrub_obj
 
 
+def pocket_task_text(command, workspace_id=""):
+    """Voice/text coding task: fast path first, else the same patch-preview loop."""
+    try:
+        result = _ensure_hub().pocket.run_text_task(
+            str(command or ""), str(workspace_id or "")
+        )
+        scrub_obj = _pocket_scrub()
+        status = str(result.get("status") or "blocked")
+        return {
+            "ok": status in ("ok", "patch_ready", "fix_patch_ready"),
+            "reason": str(result.get("reason") or ""),
+            "workspace_id": str(result.get("workspace_id") or ""),
+            "status": status,
+            "task_id": str(result.get("task_id") or ""),
+            "patch_id": str(result.get("patch_id") or ""),
+            "diff_text": str(result.get("diff_text") or ""),
+            "branch": str(result.get("base_branch") or ""),
+            "head": str(result.get("base_head") or ""),
+            "patch_files_json": json.dumps(scrub_obj(result.get("files") or [])),
+            "files_json": json.dumps(
+                scrub_obj({k: v for k, v in result.items() if k != "diff_text"})
+            ),
+            "state_text": json.dumps(
+                scrub_obj(
+                    {
+                        k: v
+                        for k, v in result.items()
+                        if k not in ("diff_text", "files", "data", "relevant_files")
+                    }
+                )
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
 def _pocket_generation_reply(reply):
     scrub_obj = _pocket_scrub()
+    patch_files = scrub_obj(reply.get("files") or [])
     return {
         "ok": True,
         "reason": "",
@@ -5949,11 +5986,87 @@ def _pocket_generation_reply(reply):
         "patch_id": str(reply.get("patch_id") or ""),
         "status": str(reply.get("status") or ""),
         "diff_text": str(reply.get("diff_text") or ""),
+        "branch": str(reply.get("base_branch") or ""),
+        "head": str(reply.get("base_head") or ""),
         "files_json": json.dumps(scrub_obj(reply.get("relevant_files") or [])),
+        "patch_files_json": json.dumps(patch_files),
         "state_text": json.dumps(
-            scrub_obj({k: v for k, v in reply.items() if k != "diff_text"})
+            scrub_obj(
+                {k: v for k, v in reply.items() if k not in ("diff_text", "files")}
+            )
         ),
     }
+
+
+def pocket_reject_patch(workspace_id, patch_id):
+    """Reject a previewed patch through the approval gate: nothing is applied."""
+    try:
+        reply = _ensure_hub().pocket.reject_patch(str(workspace_id or ""), str(patch_id or ""))
+        scrub_obj = _pocket_scrub()
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "task_id": str(reply.get("task_id") or ""),
+            "patch_id": str(reply.get("patch_id") or ""),
+            "status": str(reply.get("status") or ""),
+            "files_json": json.dumps(scrub_obj(reply)),
+            "state_text": json.dumps(scrub_obj(reply)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_find_references(workspace_id, symbol):
+    """Cross-file symbol lookup resolved from the project index."""
+    try:
+        result = _ensure_hub().pocket.find_references(
+            str(workspace_id or ""), str(symbol or "")
+        )
+        lines = [
+            f"{row.get('path', '')}:{row.get('line', '')}"
+            for row in [*result.get("definitions", []), *result.get("references", [])]
+        ]
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("symbol") or ""),
+            "files_json": json.dumps(_pocket_scrub()(result)),
+            "history_json": json.dumps(lines),
+            "state_text": json.dumps(
+                {
+                    "symbol": result.get("symbol", ""),
+                    "definitions": len(result.get("definitions", [])),
+                    "references": result.get("reference_count", 0),
+                    "files": len(result.get("files", [])),
+                }
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_preview(workspace_id):
+    """Honest live preview payload: static web ready, every other type BLOCKED."""
+    try:
+        preview = _ensure_hub().pocket.build_preview(str(workspace_id or ""))
+        scrub_obj = _pocket_scrub()
+        status = str(preview.get("status") or "blocked")
+        reason = str(preview.get("reason") or "")
+        return {
+            "ok": status == "ready",
+            "reason": reason,
+            "workspace_id": str(workspace_id or ""),
+            "status": status,
+            "category": str(preview.get("category") or ""),
+            "block_reason": str(preview.get("detail") or reason),
+            "files_json": json.dumps(scrub_obj({k: v for k, v in preview.items() if k != "html"})),
+            "state_text": json.dumps(scrub_obj({k: v for k, v in preview.items() if k != "html"})),
+            "file_content": str(preview.get("html") or ""),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
 
 
 def pocket_generate_patch(workspace_id, instruction):
@@ -5998,7 +6111,14 @@ def pocket_approve_patch(workspace_id, patch_id, user_confirmed):
             "test_status": str((test or {}).get("status") or "") if isinstance(test, dict) else "",
             "new_sha256": str(reply.get("new_sha256") or ""),
             "files_json": json.dumps(
-                scrub_obj({"postcondition": reply.get("postcondition"), "verified": reply.get("verified")})
+                scrub_obj(
+                    {
+                        "postcondition": reply.get("postcondition"),
+                        "verified": reply.get("verified"),
+                        "files": reply.get("files") or [],
+                        "file_count": reply.get("file_count") or 1,
+                    }
+                )
             ),
             "state_text": json.dumps(scrub_obj(reply)),
         }

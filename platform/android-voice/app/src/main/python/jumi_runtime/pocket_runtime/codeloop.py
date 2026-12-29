@@ -34,7 +34,17 @@ MAX_CONTEXT_FILES = 8
 MAX_FILE_CHARS = 8000
 MAX_INSTRUCTION_CHARS = 2000
 MAX_FAILURE_CONTEXT_CHARS = 4000
+MAX_PROPOSED_FILES = 8
+MAX_REPLACEMENT_BYTES = 256 * 1024
 _ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
+
+
+class EditPayloadError(ValueError):
+    """A model-supplied multi-file edit payload failed strict parsing."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class GenerationUnavailable(RuntimeError):
@@ -95,7 +105,22 @@ def select_relevant_files(
     for sym in index.get("symbols", []):
         if isinstance(sym, dict) and isinstance(sym.get("path"), str):
             symbols_by_path.setdefault(sym["path"], []).append(str(sym.get("name") or ""))
+    # Cross-file references resolved from the index: a file that uses a symbol
+    # defined elsewhere is pulled in when the instruction names that symbol.
+    referenced_paths: dict[str, set[str]] = {}
+    for ref in index.get("references") or []:
+        if not isinstance(ref, dict):
+            continue
+        name = str(ref.get("name") or "").lower()
+        path = ref.get("path")
+        if name and isinstance(path, str):
+            referenced_paths.setdefault(name, set()).add(path)
     tokens = _instruction_tokens(instruction)
+    ref_paths_by_token: set[str] = set()
+    for tok in tokens:
+        for ref_name, ref_paths in referenced_paths.items():
+            if tok in ref_name:
+                ref_paths_by_token |= ref_paths
     entry_paths = {
         str(entry.get("path") or "")
         for entry in index.get("entry_points", [])
@@ -110,6 +135,8 @@ def select_relevant_files(
                 score += 3
             if any(tok in name.lower() for name in symbols_by_path.get(path, [])):
                 score += 4
+        if path in ref_paths_by_token:
+            score += 3
         if path in entry_paths:
             score += 1
         if lower.endswith("readme.md") or lower.endswith("readme.txt"):
@@ -171,6 +198,55 @@ def parse_model_proposal(proposal: Any) -> tuple[dict[str, Any] | None, str]:
     return None, "unsupported_proposal_kind"
 
 
+def parse_edits_payload(raw: str) -> list[dict[str, str]]:
+    """Strictly parse a multi-file edits payload into normalized edit dicts.
+
+    Accepts only a JSON array of 1..MAX_PROPOSED_FILES objects, each with
+    allowed keys {relative_path, replacement, explanation?}.  Anything else
+    (wrong types, unknown keys, duplicate paths, oversize content) is rejected
+    with a stable reason code before any file is read or previewed.
+    """
+    if not isinstance(raw, str):
+        raise EditPayloadError("edits_not_string")
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise EditPayloadError("edits_not_json") from exc
+    if not isinstance(parsed, list) or not parsed:
+        raise EditPayloadError("edits_not_array")
+    if len(parsed) > MAX_PROPOSED_FILES:
+        raise EditPayloadError("edits_limit_exceeded")
+    edits: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, dict):
+            raise EditPayloadError("edit_not_object")
+        if set(item) - {"relative_path", "replacement", "explanation"}:
+            raise EditPayloadError("edit_unknown_field")
+        rel = item.get("relative_path")
+        replacement = item.get("replacement")
+        explanation = item.get("explanation", "")
+        if type(rel) is not str or not rel or len(rel) > 512:
+            raise EditPayloadError("edit_invalid_path")
+        if type(replacement) is not str:
+            raise EditPayloadError("edit_invalid_replacement")
+        if len(replacement.encode("utf-8")) > MAX_REPLACEMENT_BYTES:
+            raise EditPayloadError("edit_replacement_too_large")
+        if explanation is not None and type(explanation) is not str:
+            raise EditPayloadError("edit_invalid_explanation")
+        if rel in seen:
+            raise EditPayloadError("edit_duplicate_path")
+        seen.add(rel)
+        edits.append(
+            {
+                "relative_path": rel,
+                "replacement": replacement,
+                "explanation": str(explanation or "")[:1000],
+            }
+        )
+    return edits
+
+
 def build_prompt(
     *,
     workspace_id: str,
@@ -188,8 +264,11 @@ def build_prompt(
         "You are the Pocket Runtime code patch generator for one confined repository workspace.",
         "Reply with exactly ONE JSON object and nothing else, in the form",
         '{"tool": "<name>", "arguments": {...}}.',
-        "Allowed tools: pocket_gen_plan, pocket_gen_read_file, pocket_gen_propose_edit, pocket_gen_answer.",
+        "Allowed tools: pocket_gen_plan, pocket_gen_read_file, pocket_gen_propose_edit, "
+        "pocket_gen_propose_edits, pocket_gen_find_references, pocket_gen_answer.",
         "You cannot apply edits; your proposal becomes a diff preview that the user must approve.",
+        "For a multi-file change call pocket_gen_propose_edits once with a JSON array of "
+        '{"relative_path", "replacement"} objects; call pocket_gen_find_references to locate callers first.',
         f"Workspace: {workspace_id}",
         f"Instruction: {instruction}",
         f"Project languages: {languages}",
@@ -288,6 +367,43 @@ def generation_schema_cases() -> list[dict[str, Any]]:
             "name": "valid_answer",
             "call": {"tool": "pocket_gen_answer", "arguments": {"text": "need more information"}},
             "expect_accept": True,
+        },
+        {
+            "name": "valid_propose_edits",
+            "call": {
+                "tool": "pocket_gen_propose_edits",
+                "arguments": {
+                    "edits_json": json.dumps(
+                        [
+                            {"relative_path": "src/app.py", "replacement": "x = 1\n"},
+                            {"relative_path": "src/util.py", "replacement": "y = 2\n"},
+                        ]
+                    ),
+                    "explanation": "two-file rename",
+                },
+            },
+            "expect_accept": True,
+        },
+        {
+            "name": "valid_find_references",
+            "call": {"tool": "pocket_gen_find_references", "arguments": {"symbol": "double"}},
+            "expect_accept": True,
+        },
+        {
+            "name": "invalid_find_references_symbol",
+            "call": {
+                "tool": "pocket_gen_find_references",
+                "arguments": {"symbol": "double; rm -rf /"},
+            },
+            "expect_accept": False,
+        },
+        {
+            "name": "invalid_propose_edits_wrong_type",
+            "call": {
+                "tool": "pocket_gen_propose_edits",
+                "arguments": {"edits_json": [{"relative_path": "a.py", "replacement": "x"}]},
+            },
+            "expect_accept": False,
         },
         {
             "name": "invalid_apply_tool_not_in_generation_schema",

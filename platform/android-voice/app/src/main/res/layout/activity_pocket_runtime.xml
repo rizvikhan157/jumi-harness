@@ -65,6 +65,18 @@
                 android:text="Search" />
         </LinearLayout>
 
+        <Button
+            android:id="@+id/pocket_references_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Find usages of symbol" />
+
+        <LinearLayout
+            android:id="@+id/pocket_file_tree_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
         <EditText
             android:id="@+id/pocket_file_path_input"
             android:layout_width="match_parent"
@@ -105,6 +117,32 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Apply reviewed diff" />
+
+        <TextView
+            android:id="@+id/pocket_change_list_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:text="" />
+
+        <LinearLayout
+            android:id="@+id/pocket_change_list_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <CheckBox
+            android:id="@+id/pocket_patch_approval_checkbox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="I reviewed this exact file set, diff, branch and HEAD" />
+
+        <Button
+            android:id="@+id/pocket_reject_patch_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Reject patch" />
 
         <EditText
             android:id="@+id/pocket_instruction_input"
@@ -340,6 +378,40 @@
                 android:layout_weight="1"
                 android:text="Take control" />
         </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_preview_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Live preview" />
+
+            <Button
+                android:id="@+id/pocket_preview_close_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Close preview" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/pocket_preview_status_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="" />
+
+        <WebView
+            android:id="@+id/pocket_preview_webview"
+            android:layout_width="match_parent"
+            android:layout_height="320dp"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/pocket_receipt_text"

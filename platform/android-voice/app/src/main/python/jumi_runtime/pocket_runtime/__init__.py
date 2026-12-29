@@ -2,11 +2,13 @@
 
 from .classifier import CompatibilityReport, RepoCategory, SupportLevel, classify_repository
 from .codeloop import (
+    EditPayloadError,
     GenerationFailed,
     GenerationSlot,
     GenerationUnavailable,
     PatchStore,
     TaskStore,
+    parse_edits_payload,
     select_relevant_files,
 )
 from .testrunner import TestPlan, discover_test_plan, workspace_fingerprint
@@ -22,7 +24,7 @@ from .gitengine import (
     GitRepo,
 )
 from .importer import ImportAssessment, PocketRepoImporter
-from .index import WorkspaceIndexStore, build_index, search_index
+from .index import WorkspaceIndexStore, build_index, find_references, search_index
 from .isolated_runner import (
     ANDROID_ISOLATION_LEVEL,
     ANDROID_UNAVAILABLE_REASON,
@@ -55,6 +57,7 @@ __all__ = [
     "CloneSpec",
     "CompatibilityReport",
     "DeviceState",
+    "EditPayloadError",
     "EgressDenied",
     "EgressLedger",
     "EgressPolicy",
@@ -99,8 +102,10 @@ __all__ = [
     "discover_test_plan",
     "execute_android_isolated",
     "execute_host_isolated",
+    "find_references",
     "install_android_isolated_runner",
     "isolation_report",
+    "parse_edits_payload",
     "runner_support_matrix",
     "scan_repository_security",
     "search_index",

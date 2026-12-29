@@ -66,6 +66,20 @@ def parse_jumi_command(text: str) -> ParsedIntent:
     if not raw:
         return ParsedIntent(intent="empty", raw_text=raw)
 
+    # Pocket coding-task entry: an explicit "pocket task:" / "pocket:" prefix
+    # routes voice or typed text into the same patch-preview loop (fast path
+    # first, approval gate always before any file write). No prefix -> the
+    # existing intents below stay untouched.
+    for _prefix in ("pocket task:", "pocket:", "পকেট টাস্ক:", "পকেট:"):
+        if low.startswith(_prefix):
+            _instruction = raw[len(_prefix):].strip()
+            if _instruction:
+                return ParsedIntent(
+                    intent="pocket_task_text",
+                    params={"instruction": _instruction},
+                    raw_text=raw,
+                )
+
     if any(k in low for k in ("revoke all", "shob bondho", "stop everything", "সব বন্ধ")):
         return ParsedIntent(intent="revoke_all", raw_text=raw)
 
@@ -545,6 +559,33 @@ class JumiHub:
                     "security_overall_severity": card.security_overall_severity,
                     "can_run": card.can_run,
                 },
+                audit_chain_ok=self.phone.verify_audit_integrity()[0],
+            )
+
+        if parsed.intent == "pocket_task_text":
+            ws = self.copilot.create_workspace(
+                title="Pocket task",
+                mode=CopilotMode.INDEPENDENT_WORKSPACE,
+                allow_personal_memory=False,
+            )
+            result = self.pocket.run_text_task(str(parsed.params.get("instruction") or ""))
+            status = str(result.get("status") or "blocked")
+            self.copilot.record_step(
+                ws.workspace_id,
+                label="Pocket task routed",
+                status="completed" if status in ("ok", "patch_ready", "fix_patch_ready") else "blocked",
+                permission_detail="approval_required_before_apply",
+                activity_receipt={
+                    "route": result.get("route", ""),
+                    "reason": result.get("reason", ""),
+                    "tool": result.get("tool", ""),
+                },
+            )
+            return CommandResult(
+                intent=parsed.intent,
+                status=status,
+                workspace_id=ws.workspace_id,
+                detail=result,
                 audit_chain_ok=self.phone.verify_audit_integrity()[0],
             )
 

@@ -1190,6 +1190,7 @@ class JumiCoreBridge(private val context: Context) {
         val selectedPathsJson: String = "",
         val verified: Boolean = false,
         val stage: String = "",
+        val patchFilesJson: String = "",
     )
 
     interface PocketTransport {
@@ -1227,6 +1228,12 @@ class JumiCoreBridge(private val context: Context) {
         fun pocketGeneratePatch(workspaceId: String, instruction: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
         fun pocketApprovePatch(workspaceId: String, patchId: String, userConfirmed: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketRejectPatch(workspaceId: String, patchId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketFindReferences(workspaceId: String, symbol: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketPreview(workspaceId: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
         fun pocketRunTests(workspaceId: String, timeoutSeconds: Int, agentId: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
@@ -1486,6 +1493,7 @@ internal object WireReplyParsers {
             selectedPathsJson = map["selected_paths_json"]?.toString().orEmpty(),
             verified = truthy(map["verified"]),
             stage = map["stage"]?.toString().orEmpty(),
+            patchFilesJson = map["patch_files_json"]?.toString().orEmpty(),
         )
 
     fun copilot(map: Map<String, Any?>): JumiCoreBridge.CopilotWireReply =

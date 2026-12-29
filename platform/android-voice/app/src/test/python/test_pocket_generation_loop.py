@@ -783,8 +783,8 @@ class TestFixLoopAndReport(_Base):
 class TestMeasurementExtension(_Base):
     def test_generation_schema_correctness_and_blocked_labels(self) -> None:
         schema = run_generation_tool_correctness()
-        self.assertEqual(schema["total"], 12)
-        self.assertEqual(schema["correct"], 12)
+        self.assertEqual(schema["total"], 16)
+        self.assertEqual(schema["correct"], 16)
         self.assertEqual(schema["correctness_rate"], 1.0)
         self.assertGreater(schema["executor_stats"]["rejected"], 0)
 

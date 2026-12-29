@@ -1,6 +1,7 @@
 package dev.jumi.voice
 
 import dev.jumi.voice.pocketruntime.DeviceThermalProbe
+import dev.jumi.voice.pocketruntime.PocketChangeSet
 import java.io.File
 
 /**
@@ -87,6 +88,56 @@ object PocketDeviceSeatTest {
         check("layout has git status button", layout.contains("@+id/pocket_git_status_button"))
         check("layout has job control buttons", layout.contains("@+id/pocket_pause_button") &&
             layout.contains("@+id/pocket_resume_button") && layout.contains("@+id/pocket_take_control_button"))
+
+        // Multi-file change set + editor + live preview seat (pure JVM logic
+        // plus source contracts; no device behaviour is claimed here).
+        check("diff counts add/remove lines", PocketChangeSet.countDiff("--- a\n+++ b\n+x\n-y\n+z") == (2 to 1))
+        check("diff ignores file headers", PocketChangeSet.countDiff("--- a/x\n+++ b/x") == (0 to 0))
+        val changes = PocketChangeSet.fromDiffs(
+            listOf("app/a.py" to "--- a\n+++ b\n+one\n-old", "app/b.py" to "+++ b\n+two")
+        )
+        val summary = PocketChangeSet.summary(changes)
+        check("change set totals", summary.startsWith("Change set: 2 files (+3 -1)"))
+        check("change set lists files", summary.contains("app/a.py  +1 -1") && summary.contains("app/b.py  +1 -0"))
+        check("single-file label", PocketChangeSet.summary(listOf(PocketChangeSet.FileChange("a.py", 1, 0)))
+            .startsWith("Change set: 1 file (+1 -0)"))
+        check("empty change set has no summary", PocketChangeSet.summary(emptyList()) == "")
+        check("gate blocks without pending patch",
+            PocketChangeSet.gateBlockReason(hasPendingPatch = false, approvalTicked = true) != null)
+        check("gate blocks without explicit tick",
+            PocketChangeSet.gateBlockReason(hasPendingPatch = true, approvalTicked = false) != null)
+        check("gate allows reviewed + ticked change set",
+            PocketChangeSet.gateBlockReason(hasPendingPatch = true, approvalTicked = true) == null)
+        check("reject needs a pending patch", PocketChangeSet.rejectBlockReason(false) != null &&
+            PocketChangeSet.rejectBlockReason(true) == null)
+
+        check("transport exposes reject call", chaquopy.contains("\"pocket_reject_patch\""))
+        check("transport exposes references call", chaquopy.contains("\"pocket_find_references\""))
+        check("transport exposes preview call", chaquopy.contains("\"pocket_preview\""))
+        check("reflective host wires reject", runtime.contains("wireMap(\"pocket_reject_patch\""))
+        check("reflective host wires references", runtime.contains("wireMap(\"pocket_find_references\""))
+        check("reflective host wires preview", runtime.contains("wireMap(\"pocket_preview\""))
+        check("bridge interface has pocketRejectPatch", bridge.contains("fun pocketRejectPatch("))
+        check("bridge interface has pocketFindReferences", bridge.contains("fun pocketFindReferences("))
+        check("bridge interface has pocketPreview", bridge.contains("fun pocketPreview("))
+        check("reply parser maps patch_files_json", bridge.contains("map[\"patch_files_json\"]"))
+        check("activity renders multi-file change list",
+            activity.contains("renderChangeList(") && activity.contains("loadPatchFiles("))
+        check("activity uses PocketChangeSet gate", activity.contains("PocketChangeSet.gateBlockReason("))
+        check("activity wires reject button", activity.contains("pocketRejectPatch("))
+        check("activity wires file tree", activity.contains("populateFileTree("))
+        check("activity wires references lookup", activity.contains("pocketFindReferences("))
+        check("activity wires live preview", activity.contains("pocketPreview("))
+        check("activity disables JS in preview", activity.contains("javaScriptEnabled = false"))
+        check("activity blocks network in preview", activity.contains("blockNetworkLoads = true") &&
+            activity.contains("shouldInterceptRequest("))
+        check("layout has change list views", layout.contains("@+id/pocket_change_list_text") &&
+            layout.contains("@+id/pocket_change_list_container"))
+        check("layout has patch approval checkbox", layout.contains("@+id/pocket_patch_approval_checkbox"))
+        check("layout has reject button", layout.contains("@+id/pocket_reject_patch_button"))
+        check("layout has file tree container", layout.contains("@+id/pocket_file_tree_container"))
+        check("layout has preview webview + controls", layout.contains("@+id/pocket_preview_webview") &&
+            layout.contains("@+id/pocket_preview_button") && layout.contains("@+id/pocket_preview_close_button"))
 
         println("PocketDeviceSeatTest passed=$passed failed=$failed")
         if (failed > 0) {

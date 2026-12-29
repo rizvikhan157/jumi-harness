@@ -166,6 +166,7 @@ jobs:
           set -euo pipefail
           kotlinc \
             app/src/main/java/dev/jumi/voice/pocketruntime/DeviceThermalProbe.kt \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketChangeSet.kt \
             app/src/test/java/dev/jumi/voice/PocketDeviceSeatTest.kt \
             -include-runtime -d /tmp/pocket_device_seat.jar 2>&1 | tee /tmp/pocket_device.log
           java -jar /tmp/pocket_device_seat.jar 2>&1 | tee -a /tmp/pocket_device.log

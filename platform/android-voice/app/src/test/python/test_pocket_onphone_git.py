@@ -801,7 +801,7 @@ class TestPocketJobsPacingEgress(unittest.TestCase):
         self.assertGreaterEqual(energy["estimated_milliwatt_hours_per_task"], 0)
         # Generation/test-loop measurement extensions (blocked honestly with no model).
         gen_schema = report["generation_tool_call_correctness"]
-        self.assertEqual(gen_schema["total"], 12)
+        self.assertEqual(gen_schema["total"], 16)
         self.assertEqual(gen_schema["correctness_rate"], 1.0)
         task_loop = report["task_loop"]
         self.assertEqual(task_loop["status"], "estimate_only_unmeasured")

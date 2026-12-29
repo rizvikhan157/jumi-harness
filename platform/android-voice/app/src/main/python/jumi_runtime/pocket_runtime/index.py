@@ -6,6 +6,7 @@ query paths and symbols without re-reading the whole workspace.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,20 @@ SKIP_DIRS = frozenset({".git", ".tmp", "node_modules", "__pycache__", ".venv", "
 MAX_FILES = 5000
 MAX_SCAN_BYTES = 256 * 1024
 MAX_SYMBOLS_PER_FILE = 200
+INDEX_VERSION = 2
+MAX_REFS_PER_FILE = 20
+MAX_REFERENCES = 4000
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_REF_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "this", "that", "from", "import", "return",
+        "def", "class", "self", "none", "true", "false", "null", "var", "let",
+        "const", "function", "public", "private", "static", "void", "string",
+        "int", "bool", "new", "else", "elif", "while", "try", "except", "pass",
+        "raise", "lambda", "package", "object", "interface", "override", "val",
+        "fun", "when", "then", "endif", "include", "struct", "enum", "type",
+    }
+)
 
 LANGUAGE_BY_EXT: dict[str, str] = {
     ".py": "Python",
@@ -210,6 +225,38 @@ def _symbol_kind(line: str, language: str) -> str:
     return "symbol"
 
 
+def _scan_text(full: Path) -> str:
+    try:
+        raw = full.read_bytes()[:MAX_SCAN_BYTES]
+    except OSError:
+        return ""
+    if b"\x00" in raw[:4096]:
+        return ""
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _extract_references(text: str, known_names: dict[str, str], own_names: set[str]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if len(line) > 400:
+            continue
+        for match in _IDENT_RE.finditer(line):
+            ident = match.group(0)
+            if ident in own_names or ident in _REF_STOPWORDS:
+                continue
+            if ident not in known_names:
+                continue
+            key = (ident, lineno)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"name": ident, "line": lineno})
+            if len(out) >= MAX_REFS_PER_FILE:
+                return out
+    return out
+
+
 def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[str, Any]:
     root = Path(root).resolve()
     files: list[str] = []
@@ -235,7 +282,7 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
     files.sort()
 
     previous_files = {}
-    if existing and isinstance(existing.get("files"), dict):
+    if existing and isinstance(existing.get("files"), dict) and existing.get("version") == INDEX_VERSION:
         previous_files = existing["files"]
 
     file_map: dict[str, dict[str, Any]] = {}
@@ -250,24 +297,66 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         except OSError:
             continue
         prev = previous_files.get(rel)
-        if prev and prev.get("mtime_ns") == mtime_ns and prev.get("language") == language:
+        if (
+            prev
+            and prev.get("mtime_ns") == mtime_ns
+            and prev.get("language") == language
+            and "references" in prev
+        ):
             entry = prev
         else:
             file_symbols: list[dict[str, Any]] = []
             if language in _SYMBOL_PATTERNS:
-                try:
-                    raw = full.read_bytes()[:MAX_SCAN_BYTES]
-                    text = raw.decode("utf-8", errors="ignore")
-                    file_symbols = _extract_symbols(rel, language, text)
-                except OSError:
-                    file_symbols = []
-            entry = {"language": language, "mtime_ns": mtime_ns, "symbols": file_symbols}
+                file_symbols = _extract_symbols(rel, language, _scan_text(full))
+            entry = {
+                "language": language,
+                "mtime_ns": mtime_ns,
+                "symbols": file_symbols,
+                "references": None,
+            }
         file_map[rel] = entry
         for sym in entry.get("symbols", []):
             symbols.append({"name": sym["name"], "path": rel, "line": sym["line"], "kind": sym["kind"]})
 
+    # Cross-file reference resolution: which files use a symbol defined
+    # elsewhere.  A cached per-file reference list is only trustworthy while
+    # the global set of definitions is unchanged, so renaming or removing a
+    # symbol in one file invalidates every file's cached references.
+    definitions: dict[str, str] = {}
+    for sym in symbols:
+        definitions.setdefault(str(sym["name"]), str(sym["path"]))
+    definitions_sig = hashlib.sha256(
+        "|".join(sorted(f"{name}:{path}" for name, path in definitions.items())).encode("utf-8")
+    ).hexdigest()
+    references_cache_ok = bool(
+        existing and existing.get("definitions_sig") == definitions_sig
+    )
+    references: list[dict[str, Any]] = []
+    for rel in files:
+        entry = file_map.get(rel)
+        if entry is None:
+            continue
+        refs = entry.get("references")
+        if refs is None or not references_cache_ok:
+            own_names = {str(s.get("name") or "") for s in entry.get("symbols", [])}
+            refs = _extract_references(_scan_text(root / rel), definitions, own_names)
+            entry["references"] = refs
+        for ref in refs:
+            if len(references) >= MAX_REFERENCES:
+                break
+            references.append(
+                {
+                    "name": ref["name"],
+                    "path": rel,
+                    "line": ref.get("line"),
+                    "defined_in": definitions.get(ref["name"], ""),
+                }
+            )
+        if len(references) >= MAX_REFERENCES:
+            break
+
     return {
-        "version": 1,
+        "version": INDEX_VERSION,
         "root": str(root),
         "file_count": len(file_map),
         "truncated": truncated,
@@ -276,6 +365,8 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         "files": file_map,
         "paths": files,
         "symbols": symbols,
+        "references": references,
+        "definitions_sig": definitions_sig,
     }
 
 
@@ -299,9 +390,14 @@ class WorkspaceIndexStore:
         if not path.is_file():
             return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        # Older index versions lack the cross-file reference graph; treat them
+        # as a cache miss so the next read rebuilds a fresh index.
+        if not isinstance(data, dict) or data.get("version") != INDEX_VERSION:
+            return None
+        return data
 
     def save(self, workspace_id: str, index: dict[str, Any]) -> None:
         path = self._path(workspace_id)
@@ -350,4 +446,39 @@ def search_index(index: dict[str, Any], query: str, *, limit: int = 50) -> dict[
         "languages": language_hits,
         "entry_points": index.get("entry_points", []),
         "files_considered": len(files),
+    }
+
+
+def find_references(index: dict[str, Any], symbol: str, *, limit: int = 50) -> dict[str, Any]:
+    """Resolve a symbol's definitions and cross-file references from the index."""
+    needle = (symbol or "").strip()
+    if not needle:
+        raise ValueError("symbol_required")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", needle):
+        raise ValueError("invalid_symbol")
+    cap = max(1, min(int(limit), 200))
+    definitions = [
+        {"path": str(s.get("path") or ""), "line": s.get("line"), "kind": str(s.get("kind") or "")}
+        for s in index.get("symbols", [])
+        if str(s.get("name") or "") == needle
+    ][:cap]
+    refs = [
+        {"path": str(r.get("path") or ""), "line": r.get("line")}
+        for r in index.get("references", [])
+        if str(r.get("name") or "") == needle
+    ]
+    truncated = len(refs) > cap
+    files: list[str] = []
+    for row in [*definitions, *refs[:cap]]:
+        path = row.get("path") or ""
+        if path and path not in files:
+            files.append(path)
+    return {
+        "symbol": needle,
+        "definitions": definitions,
+        "references": refs[:cap],
+        "files": files[:cap],
+        "reference_count": len(refs),
+        "truncated": truncated,
+        "entry_points": index.get("entry_points", []),
     }

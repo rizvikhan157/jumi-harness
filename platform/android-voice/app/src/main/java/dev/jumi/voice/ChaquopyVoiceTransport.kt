@@ -1708,6 +1708,19 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
     ): JumiCoreBridge.PocketReply =
         pocketCall("pocket_approve_patch", workspaceId, patchId, userConfirmed)
 
+    override fun pocketRejectPatch(
+        workspaceId: String,
+        patchId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_reject_patch", workspaceId, patchId)
+
+    override fun pocketFindReferences(
+        workspaceId: String,
+        symbol: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_find_references", workspaceId, symbol)
+
+    override fun pocketPreview(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_preview", workspaceId)
+
     override fun pocketRunTests(
         workspaceId: String,
         timeoutSeconds: Int,
