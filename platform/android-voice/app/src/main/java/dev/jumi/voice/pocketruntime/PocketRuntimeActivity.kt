@@ -586,8 +586,8 @@ class PocketRuntimeActivity : Activity() {
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
                         loadPatchFiles(reply.patchFilesJson)
-                        val baseNote = if (reply.branch.isNotBlank() || reply.head.isNotBlank()) {
-                            "\nBound to branch ${reply.branch.ifBlank { "(detached)" }} @ ${reply.head.take(7)}."
+                        val baseNote = if (reply.branch.isNotBlank() || reply.headCommit.isNotBlank()) {
+                            "\nBound to branch ${reply.branch.ifBlank { "(detached)" }} @ ${reply.headCommit.take(7)}."
                         } else {
                             "\nSnapshot workspace (no Git history)."
                         }
