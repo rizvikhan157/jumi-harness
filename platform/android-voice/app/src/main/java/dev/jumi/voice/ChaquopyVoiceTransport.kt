@@ -1735,6 +1735,38 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         jobId: String,
     ): JumiCoreBridge.PocketReply = pocketCall("pocket_test_control", workspaceId, action, jobId)
 
+    override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_git_state", workspaceId)
+
+    override fun pocketGitCommitPreview(
+        workspaceId: String,
+        selectedPathsJson: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_git_commit_preview", workspaceId, selectedPathsJson)
+
+    override fun pocketGitCommit(
+        workspaceId: String,
+        message: String,
+        selectedPathsJson: String,
+        previewId: String,
+        userConfirmed: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall(
+        "pocket_git_commit", workspaceId, message, selectedPathsJson, previewId, userConfirmed,
+    )
+
+    override fun pocketGitPushPreview(
+        workspaceId: String,
+        branch: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_git_push_preview", workspaceId, branch)
+
+    override fun pocketGitPush(
+        workspaceId: String,
+        branch: String,
+        previewId: String,
+        userConfirmedNetwork: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall(
+        "pocket_git_push", workspaceId, branch, previewId, userConfirmedNetwork,
+    )
+
     private fun pocketCall(
         fn: String,
         vararg args: Any?,

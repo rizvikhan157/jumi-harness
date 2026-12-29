@@ -35,6 +35,7 @@ class EgressEntry:
     bytes_in: int
     allowed: bool
     reason: str
+    detail: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -59,6 +60,7 @@ class EgressLedger:
         bytes_in: int,
         allowed: bool,
         reason: str,
+        detail: str = "",
     ) -> EgressEntry:
         entry = EgressEntry(
             ts=time.time(),
@@ -70,6 +72,7 @@ class EgressLedger:
             bytes_in=max(0, int(bytes_in)),
             allowed=bool(allowed),
             reason=str(reason)[:120],
+            detail=str(detail)[:240],
         )
         line = json.dumps(entry.as_dict(), sort_keys=True) + "\n"
         with self._lock:
@@ -172,7 +175,7 @@ class EgressPolicy:
             self._grants.append(grant)
             return grant
 
-    def authorize(self, url: str, *, purpose: str, workspace_id: str = "") -> NetworkGrant:
+    def authorize(self, url: str, *, purpose: str, workspace_id: str = "", detail: str = "") -> NetworkGrant:
         host, port = self._parse(url)
         now = time.time()
         with self._lock:
@@ -199,6 +202,7 @@ class EgressPolicy:
                     bytes_in=0,
                     allowed=False,
                     reason="network_off_by_default",
+                    detail=detail,
                 )
                 raise EgressDenied("network_off_by_default")
         return grant_ok
@@ -212,6 +216,7 @@ class EgressPolicy:
         workspace_id: str,
         bytes_out: int,
         bytes_in: int,
+        detail: str = "",
     ) -> EgressEntry:
         host, port = self._parse(url)
         with self._lock:
@@ -238,6 +243,7 @@ class EgressPolicy:
             bytes_in=bytes_in,
             allowed=True,
             reason="granted",
+            detail=detail,
         )
 
 

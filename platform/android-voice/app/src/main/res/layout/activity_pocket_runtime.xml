@@ -227,6 +227,91 @@
                 android:text="Git status" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/pocket_git_state_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:text="Git state will appear here after inspecting a repository." />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_git_refresh_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Refresh state" />
+
+            <Button
+                android:id="@+id/pocket_commit_preview_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Review commit" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/pocket_commit_message_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Commit message (editable)"
+            android:inputType="textMultiLine|textNoSuggestions" />
+
+        <LinearLayout
+            android:id="@+id/pocket_commit_files_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical" />
+
+        <CheckBox
+            android:id="@+id/pocket_commit_approval_checkbox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="I approve committing exactly the reviewed diff, file list, branch and HEAD" />
+
+        <Button
+            android:id="@+id/pocket_commit_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Approve &amp; commit" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_push_preview_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Review push" />
+
+            <Button
+                android:id="@+id/pocket_push_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Approve &amp; push" />
+        </LinearLayout>
+
+        <CheckBox
+            android:id="@+id/pocket_push_network_checkbox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="I approve this push and allow network for this push only (no force-push)" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

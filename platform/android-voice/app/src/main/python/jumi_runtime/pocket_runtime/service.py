@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -53,8 +54,10 @@ from .gitengine import (
     GitHttpClient,
     GitRepo,
     install_pack,
+    is_ignored,
     plan_clone,
 )
+from .gitguard import analyze_candidate
 from .importer import ImportAssessment, PocketRepoImporter
 from .index import WorkspaceIndexStore, search_index
 from .isolated_runner import infer_toolchain
@@ -263,6 +266,14 @@ class PocketRuntimeService:
         self.patches = PatchStore(self.root / "_state" / "patches")
         self.tasks = TaskStore(self.root / "_state" / "tasks")
         self._test_state_root = self.root / "_state" / "testruns"
+        self._git_lock = threading.RLock()
+        self._commit_previews: dict[str, dict[str, Any]] = {}
+        self._push_previews: dict[str, dict[str, Any]] = {}
+        self._git_audit_path = self.root / "_state" / "git_audit.jsonl"
+        self._git_audit_path.parent.mkdir(parents=True, exist_ok=True)
+        self._git_results_dir = self.root / "_state" / "git_results"
+        self._git_results_dir.mkdir(parents=True, exist_ok=True)
+        self._git_fault_hook: Callable[[str], None] | None = None
         self._generation_totals: dict[str, Any] = {
             "attempts": 0,
             "accepted": 0,
@@ -641,6 +652,8 @@ class PocketRuntimeService:
                 "source_mode": "git_clone",
                 "clone_state": "published",
                 "history_available": True,
+                "url": url,
+                "credential_handle": str(job.meta.get("credential_handle") or ""),
                 "branch": plan.get("branch", ""),
                 "head": plan.get("head_commit", ""),
                 "shallow": bool(fetch_result.get("shallow", False)),
@@ -841,6 +854,1166 @@ class PocketRuntimeService:
         path: str | None = None,
     ) -> str:
         return self._repo(workspace_id).diff(rev_a, rev_b, path=path)
+
+    # -- commit / push (explicit, approval-bound, crash-safe) --------------
+
+    @staticmethod
+    def _redact_remote(url: str) -> str:
+        parsed = urlparse(str(url or ""))
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return ""
+        port = f":{parsed.port}" if parsed.port and parsed.port not in (443,) else ""
+        return f"{parsed.scheme or 'https'}://{host}{port}{parsed.path or ''}"
+
+    @staticmethod
+    def _repo_slug(url: str) -> str:
+        path = urlparse(str(url or "")).path.strip("/")
+        return path[:-4] if path.endswith(".git") else path
+
+    @staticmethod
+    def _valid_sha(value: str) -> bool:
+        return bool(re.fullmatch(r"[0-9a-f]{40}", str(value or "")))
+
+    @staticmethod
+    def _validate_branch_name(branch: str) -> str:
+        name = str(branch or "").strip()
+        if (
+            not name
+            or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", name)
+            or name.startswith(("-", ".", "/"))
+            or name.endswith(("/", ".", ".lock"))
+            or ".." in name
+            or "//" in name
+        ):
+            raise GitError("invalid_branch_name")
+        return name
+
+    def _git_audit(self, event: str, workspace_id: str, **fields: Any) -> None:
+        record: dict[str, Any] = {"ts": time.time(), "event": event, "workspace_id": str(workspace_id)}
+        for key, value in fields.items():
+            record[key] = scrub_obj(value, max_chars=240)
+        line = json.dumps(record, sort_keys=True) + "\n"
+        with self._git_lock:
+            self._git_audit_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._git_audit_path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+    def _save_git_result(self, workspace_id: str, result: dict[str, Any]) -> None:
+        if not re.fullmatch(r"[0-9a-f]{12}", str(workspace_id or "")):
+            return
+        path = self._git_results_dir / f"{workspace_id}.json"
+        payload = json.dumps(scrub_obj(result, max_chars=300), sort_keys=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".tmp-git-", dir=str(self._git_results_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, path)
+        finally:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+
+    def _load_git_result(self, workspace_id: str) -> dict[str, Any]:
+        path = self._git_results_dir / f"{workspace_id}.json"
+        if not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _result_text(result: dict[str, Any]) -> str:
+        if not result:
+            return ""
+        action = str(result.get("action") or "")
+        status = str(result.get("status") or "")
+        short = str(result.get("short") or "")[:7]
+        branch = str(result.get("branch") or "")
+        if action == "commit":
+            return f"commit {short} {status}".strip()
+        if action == "push":
+            text = f"push {branch} {short} {status}".replace("  ", " ").strip()
+            reason = str(result.get("reason") or "")
+            if status != "success" and reason:
+                text += f": {reason}"
+            stage = str(result.get("stage") or "")
+            if status != "success" and stage:
+                text += f" ({stage})"
+            return text
+        return ""
+
+    def _record_git_failure(
+        self,
+        workspace_id: str,
+        action: str,
+        reason: str,
+        *,
+        stage: str = "",
+        branch: str = "",
+        commit_sha: str = "",
+        remote: str = "",
+    ) -> dict[str, Any]:
+        result = {
+            "action": action,
+            "status": "failed",
+            "reason": str(reason),
+            "stage": str(stage),
+            "branch": str(branch),
+            "commit_sha": str(commit_sha),
+            "short": str(commit_sha)[:7],
+            "remote": str(remote),
+            "ts": time.time(),
+        }
+        self._save_git_result(workspace_id, result)
+        self._git_audit(
+            f"{action}_rejected",
+            workspace_id,
+            reason=reason,
+            stage=stage,
+            branch=branch,
+            commit_sha=commit_sha,
+        )
+        return result
+
+    def _credential_handle_for(self, workspace_id: str) -> str:
+        meta = self._clone_meta.get(workspace_id, {})
+        handle = str(meta.get("credential_handle") or "")
+        if handle:
+            return handle
+        try:
+            for job in reversed(self.jobs.by_workspace(workspace_id)):
+                if job.kind == "clone" and job.state == "completed":
+                    handle = str(job.meta.get("credential_handle") or "")
+                    if handle:
+                        return handle
+        except Exception:  # noqa: BLE001 - handle lookup must not crash state reads
+            return ""
+        return ""
+
+    @staticmethod
+    def _commit_preview_id(
+        workspace_id: str, branch: str, head: str, files: list[dict[str, Any]], diff_sha256: str
+    ) -> str:
+        bound = [
+            {
+                key: entry.get(key, "")
+                for key in ("path", "change", "old_mode", "mode", "old_sha", "new_sha", "old_sha256", "new_sha256")
+            }
+            for entry in sorted(files, key=lambda item: item["path"])
+        ]
+        payload = {
+            "workspace_id": workspace_id,
+            "branch": branch,
+            "head": head,
+            "files": bound,
+            "diff_sha256": diff_sha256,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _push_preview_id(
+        workspace_id: str,
+        branch: str,
+        local_head: str,
+        remote: str,
+        remote_sha: str,
+        ahead_shas: list[str],
+    ) -> str:
+        payload = {
+            "workspace_id": workspace_id,
+            "branch": branch,
+            "local_head": local_head,
+            "remote": remote,
+            "remote_sha": remote_sha,
+            "ahead": list(ahead_shas),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _message_suggestion(files: list[dict[str, Any]]) -> str:
+        if not files:
+            return ""
+        changes = [str(entry.get("change") or "") for entry in files]
+        if len(files) == 1:
+            entry = files[0]
+            verb = {"added": "Add", "deleted": "Remove"}.get(changes[0], "Update")
+            text = f"{verb} {entry['path']}"
+        elif all(change == "added" for change in changes):
+            text = f"Add {len(files)} files"
+        elif all(change == "deleted" for change in changes):
+            text = f"Remove {len(files)} files"
+        else:
+            text = f"Update {len(files)} files"
+        return text[:72]
+
+    def _recover_commit_pending(self, repo: GitRepo, workspace_id: str) -> dict[str, Any]:
+        recovery = repo.recover_pending_commit()
+        state = str(recovery.get("state") or "")
+        if state == "completed" and recovery.get("resumed"):
+            commit_sha = str(recovery.get("commit_sha") or "")
+            result = {
+                "action": "commit",
+                "status": "success",
+                "reason": "resumed_after_interrupt",
+                "stage": "",
+                "branch": str(recovery.get("branch") or ""),
+                "commit_sha": commit_sha,
+                "short": commit_sha[:7],
+                "parent": str(recovery.get("parent") or ""),
+                "file_count": len(recovery.get("selected_paths") or []),
+                "ts": time.time(),
+            }
+            self._save_git_result(workspace_id, result)
+            self._git_audit(
+                "commit_resumed",
+                workspace_id,
+                branch=result["branch"],
+                commit_sha=commit_sha,
+                parent=result["parent"],
+            )
+        elif state not in ("none", "completed"):
+            self._git_audit("commit_recovery_blocked", workspace_id, state=state)
+        return recovery
+
+    def git_state(self, workspace_id: str) -> dict[str, Any]:
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            status = repo.status()
+            branches = repo.branches()
+            current = str(branches.get("current") or "")
+            head = str(branches.get("head") or "")
+            commits = repo.log(limit=1) if head else []
+            last_commit = commits[0] if commits else None
+            upstream = str((branches.get("remote") or {}).get(current) or "") if current else ""
+            ahead: list[dict[str, Any]] = []
+            ahead_count = 0
+            behind_count = 0
+            fast_forward = True
+            diverged = False
+            ahead_reason = ""
+            if current and upstream:
+                info = repo.ahead_commits(current, upstream)
+                ahead = info["ahead"]
+                ahead_count = int(info["ahead_count"])
+                behind_count = int(info["behind_count"])
+                fast_forward = bool(info["fast_forward"])
+                diverged = bool(info["diverged"])
+            elif current:
+                ahead_reason = "no_upstream"
+            remote = ""
+            try:
+                remote = self._redact_remote(repo.remote_url())
+            except GitError:
+                remote = ""
+            try:
+                push_tx = repo.read_checkpoint("push_tx")
+            except GitError:
+                push_tx = {"state": "corrupt"}
+            push_pending: dict[str, Any] | None = None
+            if push_tx:
+                push_pending = {
+                    "state": str(push_tx.get("state") or ""),
+                    "branch": str(push_tx.get("branch") or ""),
+                    "old_remote": str(push_tx.get("old_remote") or ""),
+                    "local_head": str(push_tx.get("local_head") or ""),
+                    "short": str(push_tx.get("local_head") or "")[:7],
+                    "ts": float(push_tx.get("ts") or 0),
+                }
+            last_result = self._load_git_result(workspace_id)
+            recovery_blocked = recovery.get("state") not in ("none", "completed")
+            return {
+                "workspace_id": workspace_id,
+                "branch": current,
+                "head": head,
+                "head_short": head[:7],
+                "last_commit": last_commit,
+                "last_commit_sha": str(last_commit["sha"]) if last_commit else "",
+                "clean": bool(status.get("clean")),
+                "dirty": not bool(status.get("clean")),
+                "modified": list(status.get("modified") or []),
+                "deleted": list(status.get("deleted") or []),
+                "untracked": list(status.get("untracked") or []),
+                "remote": remote,
+                "upstream_sha": upstream,
+                "ahead": ahead,
+                "ahead_count": ahead_count,
+                "behind_count": behind_count,
+                "fast_forward": fast_forward,
+                "diverged": diverged,
+                "ahead_reason": ahead_reason,
+                "recovery": recovery,
+                "recovery_blocked": recovery_blocked,
+                "push_pending": push_pending,
+                "last_result": last_result,
+                "last_result_text": self._result_text(last_result),
+            }
+
+    @staticmethod
+    def _blocked_commit_preview(
+        workspace_id: str,
+        reason: str,
+        *,
+        files: list[dict[str, Any]] | None = None,
+        selected: list[str] | None = None,
+        blocked_files: list[dict[str, str]] | None = None,
+        branch: str = "",
+        head: str = "",
+        diff: str = "",
+        message_suggestion: str = "",
+        detail: str = "",
+    ) -> dict[str, Any]:
+        return {
+            "workspace_id": workspace_id,
+            "status": "blocked",
+            "reason": reason,
+            "detail": detail,
+            "preview_id": "",
+            "branch": branch,
+            "head": head,
+            "head_short": head[:7],
+            "files": files or [],
+            "selected_paths": sorted(selected or []),
+            "blocked_files": blocked_files or [],
+            "diff": diff,
+            "diff_sha256": hashlib.sha256(diff.encode("utf-8")).hexdigest(),
+            "message_suggestion": message_suggestion,
+        }
+
+    def git_commit_preview(self, workspace_id: str, paths: list[str] | None = None) -> dict[str, Any]:
+        with self._git_lock:
+            assessment = self._require(workspace_id)
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            if recovery.get("state") not in ("none", "completed"):
+                return self._blocked_commit_preview(workspace_id, "commit_state_ambiguous")
+            try:
+                _head_ref, head = repo.assert_commit_supported()
+            except GitError as exc:
+                return self._blocked_commit_preview(workspace_id, exc.code, detail=exc.detail)
+            status = repo.status()
+            current = str(repo.branches().get("current") or "")
+            changed: dict[str, str] = {}
+            for rel in status.get("untracked") or []:
+                changed[rel] = "added"
+            for rel in status.get("modified") or []:
+                changed[rel] = "modified"
+            for rel in status.get("deleted") or []:
+                changed[rel] = "deleted"
+            if ".gitmodules" in changed:
+                self._git_audit(
+                    "commit_previewed",
+                    workspace_id,
+                    status="blocked",
+                    reason="unsupported_submodule",
+                    branch=current,
+                    head=head,
+                )
+                return self._blocked_commit_preview(
+                    workspace_id,
+                    "unsupported_submodule",
+                    detail=".gitmodules",
+                    branch=current,
+                    head=head,
+                )
+            if paths is None:
+                selected = sorted(changed)
+            else:
+                if not isinstance(paths, list) or len(paths) > 500:
+                    raise GitError("invalid_selection")
+                tracked = set(repo.tree_files(head).keys())
+                ignore_file = assessment.workspace_path / ".gitignore"
+                ignore_rules = (
+                    ignore_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if ignore_file.is_file() and not ignore_file.is_symlink()
+                    else []
+                )
+                explicit: set[str] = set()
+                for raw in paths:
+                    if not isinstance(raw, str) or not raw:
+                        raise GitError("invalid_selection")
+                    repo._validate_worktree_path(raw)
+                    if raw not in changed:
+                        if raw not in tracked and is_ignored(raw, ignore_rules):
+                            raise GitError("ignored_file_excluded", raw)
+                        raise GitError("file_not_changed", raw)
+                    explicit.add(raw)
+                selected = sorted(explicit)
+            if not changed:
+                self._git_audit("commit_previewed", workspace_id, status="blocked", reason="nothing_to_commit")
+                return self._blocked_commit_preview(
+                    workspace_id, "nothing_to_commit", branch=current, head=head
+                )
+            try:
+                snapshot_all = repo.selection_snapshot(sorted(changed))
+            except GitError as exc:
+                return self._blocked_commit_preview(
+                    workspace_id, exc.code, detail=exc.detail, branch=current, head=head
+                )
+            selected_set = set(selected)
+            entries_by_path = {entry["path"]: entry for entry in snapshot_all["files"]}
+            selected_entries = [entries_by_path[path] for path in sorted(selected_set)]
+            findings = {
+                entry["path"]: analyze_candidate(entry["path"], str(entry.get("diff") or ""))
+                for entry in snapshot_all["files"]
+            }
+            files_public = [
+                {
+                    "path": entry["path"],
+                    "change": entry["change"],
+                    "selected": entry["path"] in selected_set,
+                    "blocked": bool(findings[entry["path"]]),
+                    "block_reason": findings[entry["path"]],
+                }
+                for entry in snapshot_all["files"]
+            ]
+            blocked_selected = [
+                {"path": entry["path"], "reason": findings[entry["path"]]}
+                for entry in selected_entries
+                if findings[entry["path"]]
+            ]
+            safe_diff = "".join(
+                str(entry.get("diff") or "") for entry in selected_entries if not findings[entry["path"]]
+            )
+            suggestion = self._message_suggestion(selected_entries)
+            if not selected:
+                reason = "empty_selection"
+                self._git_audit(
+                    "commit_previewed", workspace_id, status="blocked", reason=reason, changed_count=len(changed)
+                )
+                return self._blocked_commit_preview(
+                    workspace_id,
+                    reason,
+                    files=files_public,
+                    selected=[],
+                    branch=current,
+                    head=head,
+                    message_suggestion="",
+                )
+            if blocked_selected:
+                names = [item["path"] for item in blocked_selected]
+                self._git_audit(
+                    "commit_previewed",
+                    workspace_id,
+                    status="blocked",
+                    reason="secret_guard_blocked",
+                    blocked_files=names,
+                )
+                return self._blocked_commit_preview(
+                    workspace_id,
+                    "secret_guard_blocked",
+                    files=files_public,
+                    selected=selected,
+                    blocked_files=blocked_selected,
+                    branch=current,
+                    head=head,
+                    diff=safe_diff,
+                    message_suggestion=suggestion,
+                    detail=", ".join(names),
+                )
+            selected_diff = "".join(str(entry.get("diff") or "") for entry in selected_entries)
+            diff_sha256 = hashlib.sha256(selected_diff.encode("utf-8")).hexdigest()
+            preview_id = self._commit_preview_id(workspace_id, current, head, selected_entries, diff_sha256)
+            self._commit_previews[preview_id] = {
+                "workspace_id": workspace_id,
+                "branch": current,
+                "head": head,
+                "paths": sorted(selected),
+                "files": selected_entries,
+                "diff_sha256": diff_sha256,
+                "ts": time.time(),
+            }
+            if len(self._commit_previews) > 32:
+                oldest = sorted(self._commit_previews.items(), key=lambda item: item[1]["ts"])[:8]
+                for key, _value in oldest:
+                    self._commit_previews.pop(key, None)
+            self._git_audit(
+                "commit_previewed",
+                workspace_id,
+                status="ready",
+                preview_id=preview_id,
+                branch=current,
+                head=head,
+                selected_count=len(selected),
+            )
+            return {
+                "workspace_id": workspace_id,
+                "status": "ready",
+                "reason": "",
+                "detail": "",
+                "preview_id": preview_id,
+                "branch": current,
+                "head": head,
+                "head_short": head[:7],
+                "files": files_public,
+                "selected_paths": sorted(selected),
+                "blocked_files": [],
+                "diff": selected_diff,
+                "diff_sha256": diff_sha256,
+                "message_suggestion": suggestion,
+            }
+
+    def git_commit(
+        self,
+        workspace_id: str,
+        message: str,
+        preview_id: str,
+        selected_paths: list[str],
+        *,
+        user_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        if not user_confirmed:
+            self._record_git_failure(workspace_id, "commit", "explicit_commit_approval_required", stage="permission")
+            raise PermissionError("explicit_commit_approval_required")
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            if recovery.get("state") not in ("none", "completed"):
+                self._record_git_failure(workspace_id, "commit", "commit_state_ambiguous", stage="recovery")
+                raise GitError("commit_state_ambiguous")
+            try:
+                repo._normalize_message(str(message or ""))
+            except GitError as exc:
+                self._record_git_failure(workspace_id, "commit", exc.code, stage="message")
+                raise
+            preview = self._commit_previews.get(str(preview_id or ""))
+            if preview is None or preview.get("workspace_id") != workspace_id:
+                self._record_git_failure(workspace_id, "commit", "stale_preview", stage="stale_preview")
+                raise GitError("stale_preview")
+            paths = list(preview["paths"])
+            if not isinstance(selected_paths, list) or sorted(str(p) for p in selected_paths) != paths:
+                self._record_git_failure(
+                    workspace_id,
+                    "commit",
+                    "stale_preview",
+                    stage="stale_preview",
+                    branch=preview["branch"],
+                    commit_sha=preview["head"],
+                )
+                raise GitError("stale_preview")
+            try:
+                current_snap = repo.selection_snapshot(paths)
+            except GitError as exc:
+                if exc.code == "file_not_changed":
+                    self._record_git_failure(
+                        workspace_id, "commit", "stale_preview", stage="stale_preview", branch=preview["branch"]
+                    )
+                    raise GitError("stale_preview") from exc
+                self._record_git_failure(
+                    workspace_id, "commit", exc.code, stage="git", branch=preview["branch"]
+                )
+                raise
+            current_id = self._commit_preview_id(
+                workspace_id, current_snap["branch"], current_snap["head"], current_snap["files"], current_snap["diff_sha256"]
+            )
+            if (
+                current_id != preview_id
+                or current_snap["head"] != preview["head"]
+                or current_snap["branch"] != preview["branch"]
+                or current_snap["files"] != preview["files"]
+            ):
+                self._commit_previews.pop(str(preview_id), None)
+                self._record_git_failure(
+                    workspace_id,
+                    "commit",
+                    "stale_preview",
+                    stage="stale_preview",
+                    branch=preview["branch"],
+                    commit_sha=preview["head"],
+                )
+                raise GitError("stale_preview")
+            for entry in current_snap["files"]:
+                if analyze_candidate(entry["path"], str(entry.get("diff") or "")):
+                    self._commit_previews.pop(str(preview_id), None)
+                    names = ", ".join(sorted(item["path"] for item in current_snap["files"]))
+                    self._record_git_failure(
+                        workspace_id,
+                        "commit",
+                        "secret_guard_blocked",
+                        stage="secret_guard",
+                        branch=preview["branch"],
+                        commit_sha=preview["head"],
+                    )
+                    self._git_audit(
+                        "commit_blocked",
+                        workspace_id,
+                        branch=preview["branch"],
+                        head=preview["head"],
+                        reason="secret_guard_blocked",
+                    )
+                    raise GitError("secret_guard_blocked", names)
+            try:
+                outcome = repo.commit_selected(
+                    paths,
+                    str(message),
+                    expected_files=preview["files"],
+                    fault_hook=self._git_fault_hook,
+                )
+            except GitError as exc:
+                self._record_git_failure(
+                    workspace_id,
+                    "commit",
+                    exc.code,
+                    stage="commit",
+                    branch=preview["branch"],
+                    commit_sha=preview["head"],
+                )
+                raise
+            except BaseException:
+                self._git_audit(
+                    "commit_interrupted",
+                    workspace_id,
+                    preview_id=str(preview_id),
+                    branch=preview["branch"],
+                    head=preview["head"],
+                )
+                raise
+            self._commit_previews.pop(str(preview_id), None)
+            commit_sha = str(outcome["commit_sha"])
+            branch = str(outcome["branch"])
+            result = {
+                "action": "commit",
+                "status": "success",
+                "reason": "",
+                "stage": "",
+                "branch": branch,
+                "commit_sha": commit_sha,
+                "short": commit_sha[:7],
+                "parent": str(outcome["parent"]),
+                "file_count": int(outcome["file_count"]),
+                "ts": time.time(),
+            }
+            self._save_git_result(workspace_id, result)
+            self._git_audit(
+                "commit_applied",
+                workspace_id,
+                branch=branch,
+                commit_sha=commit_sha,
+                parent=result["parent"],
+                file_count=result["file_count"],
+            )
+            assessment = self._require(workspace_id)
+            self.indexes.build_and_save(workspace_id, assessment.workspace_path)
+            return {
+                **outcome,
+                "status": "committed",
+                "reason": "",
+                "head": commit_sha,
+                "head_short": commit_sha[:7],
+                "last_result_text": self._result_text(result),
+            }
+
+    def _compute_push_state(self, repo: GitRepo, workspace_id: str, branch: str | None) -> dict[str, Any]:
+        branches = repo.branches()
+        current = str(branches.get("current") or "")
+        local_map = branches.get("local") or {}
+        remote_map = branches.get("remote") or {}
+        target = str(branch or current or "").strip()
+        state: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "branch": target,
+            "current_branch": current,
+            "status": "blocked",
+            "reason": "",
+            "preview_id": "",
+            "remote": "",
+            "url": "",
+            "remote_sha": "",
+            "local_head": "",
+            "head_short": "",
+            "ahead": [],
+            "ahead_count": 0,
+            "behind_count": 0,
+            "fast_forward": True,
+            "diverged": False,
+        }
+        if not current:
+            state["reason"] = "detached_head"
+            return state
+        if not target:
+            state["reason"] = "unknown_branch"
+            return state
+        try:
+            target = self._validate_branch_name(target)
+        except GitError:
+            state["reason"] = "invalid_branch_name"
+            return state
+        state["branch"] = target
+        local_sha = str(local_map.get(target) or "")
+        if not local_sha:
+            state["reason"] = "unknown_branch"
+            return state
+        state["local_head"] = local_sha
+        state["head_short"] = local_sha[:7]
+        try:
+            url = repo.remote_url()
+        except GitError as exc:
+            state["reason"] = exc.code
+            return state
+        state["url"] = url
+        state["remote"] = self._redact_remote(url)
+        tracking = str(remote_map.get(target) or "")
+        state["remote_sha"] = tracking
+        if not tracking:
+            state["reason"] = "no_upstream"
+            return state
+        try:
+            info = repo.ahead_commits(target, tracking)
+        except GitError as exc:
+            state["reason"] = exc.code
+            return state
+        state["ahead"] = info["ahead"]
+        state["ahead_count"] = int(info["ahead_count"])
+        state["behind_count"] = int(info["behind_count"])
+        state["fast_forward"] = bool(info["fast_forward"])
+        state["diverged"] = bool(info["diverged"])
+        if not info["remote_known"] or info["diverged"]:
+            state["reason"] = "non_fast_forward"
+            return state
+        if info["ahead_count"] == 0:
+            state["reason"] = "nothing_to_push"
+            return state
+        state["status"] = "ready"
+        state["preview_id"] = self._push_preview_id(
+            workspace_id, target, local_sha, state["remote"], tracking, [c["sha"] for c in info["ahead"]]
+        )
+        return state
+
+    @staticmethod
+    def _public_push_state(state: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in state.items() if key != "url"}
+
+    def git_push_preview(self, workspace_id: str, branch: str | None = None) -> dict[str, Any]:
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            if recovery.get("state") not in ("none", "completed"):
+                return {
+                    "workspace_id": workspace_id,
+                    "branch": str(branch or ""),
+                    "status": "blocked",
+                    "reason": "commit_state_ambiguous",
+                    "preview_id": "",
+                    "remote": "",
+                    "remote_sha": "",
+                    "local_head": "",
+                    "head_short": "",
+                    "ahead": [],
+                    "ahead_count": 0,
+                    "behind_count": 0,
+                    "fast_forward": True,
+                    "diverged": False,
+                }
+            state = self._compute_push_state(repo, workspace_id, branch)
+            public = self._public_push_state(state)
+            if state["status"] == "ready":
+                self._push_previews[state["preview_id"]] = {
+                    "workspace_id": workspace_id,
+                    "url": state["url"],
+                    "remote": state["remote"],
+                    "branch": state["branch"],
+                    "local_head": state["local_head"],
+                    "remote_sha": state["remote_sha"],
+                    "ahead": state["ahead"],
+                    "ahead_count": state["ahead_count"],
+                    "ts": time.time(),
+                }
+                if len(self._push_previews) > 32:
+                    oldest = sorted(self._push_previews.items(), key=lambda item: item[1]["ts"])[:8]
+                    for key, _value in oldest:
+                        self._push_previews.pop(key, None)
+            self._git_audit(
+                "push_previewed",
+                workspace_id,
+                status=state["status"],
+                reason=state["reason"],
+                preview_id=state["preview_id"],
+                branch=state["branch"],
+                head=state["local_head"],
+                ahead_count=state["ahead_count"],
+            )
+            return public
+
+    @staticmethod
+    def _push_stage(code: str) -> str:
+        if code in {"authentication_required", "credential_unavailable"}:
+            return "auth"
+        if code in {"network_unavailable", "network_off_by_default", "egress_denied", "push_result_unknown"} or code.startswith("http_5"):
+            return "network"
+        if code == "non_fast_forward":
+            return "non_fast_forward"
+        if code == "no_upstream":
+            return "no_upstream"
+        if code in {"stale_push_preview", "stale_preview", "remote_moved_stale_preview"}:
+            return "stale_preview"
+        if code in {"push_rejected", "push_unpack_failed", "push_remote_error", "push_no_status"}:
+            return "rejected"
+        if code == "push_verification_failed":
+            return "verify"
+        if code in {"unsupported_submodule", "unsupported_tree_entry"}:
+            return "unsupported"
+        if code in {"no_remote", "repository_not_found", "upstream_object_missing"}:
+            return "remote"
+        return "push"
+
+    def _finish_push_verified(
+        self,
+        repo: GitRepo,
+        workspace_id: str,
+        branch: str,
+        new_sha: str,
+        old_remote: str,
+        remote_redacted: str,
+    ) -> dict[str, Any]:
+        try:
+            repo.write_ref(f"refs/remotes/origin/{branch}", new_sha)
+        except GitError:
+            self._git_audit("push_tracking_update_failed", workspace_id, branch=branch, commit_sha=new_sha)
+        repo.clear_checkpoint("push_tx")
+        result = {
+            "action": "push",
+            "status": "success",
+            "reason": "",
+            "stage": "",
+            "branch": branch,
+            "commit_sha": new_sha,
+            "short": new_sha[:7],
+            "parent": old_remote,
+            "remote": remote_redacted,
+            "remote_sha": new_sha,
+            "verified": True,
+            "ts": time.time(),
+        }
+        self._save_git_result(workspace_id, result)
+        self._git_audit(
+            "push_verified",
+            workspace_id,
+            branch=branch,
+            commit_sha=new_sha,
+            old_remote=old_remote,
+            remote=remote_redacted,
+        )
+        return result
+
+    def _reconcile_push_tx(
+        self,
+        repo: GitRepo,
+        client: Any,
+        workspace_id: str,
+        checkpoint: dict[str, Any],
+        url: str,
+        credential: GitCredential | None,
+        egress_detail: str,
+    ) -> dict[str, Any]:
+        tx_branch = str(checkpoint.get("branch") or "")
+        old_remote = str(checkpoint.get("old_remote") or "")
+        local_head = str(checkpoint.get("local_head") or "")
+        if not tx_branch or not self._valid_sha(old_remote) or not self._valid_sha(local_head):
+            raise GitError("push_checkpoint_corrupt")
+        ref_name = f"refs/heads/{tx_branch}"
+        advertised = client.fetch_receive_advertisement(
+            url, credential=credential, workspace_id=workspace_id, egress_detail=egress_detail
+        )
+        remote_sha = str(advertised.refs.get(ref_name) or "")
+        if remote_sha == local_head:
+            result = self._finish_push_verified(
+                repo, workspace_id, tx_branch, local_head, old_remote, str(checkpoint.get("remote") or "")
+            )
+            self._git_audit(
+                "push_resumed_verified",
+                workspace_id,
+                branch=tx_branch,
+                commit_sha=local_head,
+                old_remote=old_remote,
+            )
+            return {"verified": True, "result": result}
+        if remote_sha == old_remote:
+            repo.clear_checkpoint("push_tx")
+            self._git_audit(
+                "push_resumed_not_applied", workspace_id, branch=tx_branch, commit_sha=local_head, old_remote=old_remote
+            )
+            return {"verified": False, "applied": False}
+        repo.clear_checkpoint("push_tx")
+        self._git_audit(
+            "push_resumed_remote_changed",
+            workspace_id,
+            branch=tx_branch,
+            commit_sha=local_head,
+            old_remote=old_remote,
+            remote_sha=remote_sha,
+        )
+        raise GitError("remote_moved_stale_preview")
+
+    def _execute_push(
+        self,
+        repo: GitRepo,
+        workspace_id: str,
+        target: str,
+        preview_id: str,
+    ) -> dict[str, Any]:
+        preview = self._push_previews.get(str(preview_id or ""))
+        if preview is None or preview.get("workspace_id") != workspace_id:
+            raise GitError("stale_push_preview")
+        state = self._compute_push_state(repo, workspace_id, target)
+        if state["branch"] != preview["branch"] or state["status"] != "ready" or state["preview_id"] != preview_id:
+            if state["reason"] in ("non_fast_forward", "no_upstream"):
+                raise GitError(state["reason"])
+            raise GitError("stale_push_preview")
+        if state["local_head"] != preview["local_head"] or state["remote_sha"] != preview["remote_sha"]:
+            raise GitError("stale_push_preview")
+        url = str(preview["url"])
+        host = (urlparse(url).hostname or "").lower()
+        slug = self._repo_slug(url)
+        detail = f"repo={host}/{slug} branch={target} commit={preview['local_head']}"
+        client = self._git_client
+        if client is None:
+            raise GitError("git_transport_unavailable")
+        handle = self._credential_handle_for(workspace_id)
+        credential = self._resolve_credential(handle or None)
+        self.egress.grant(
+            host,
+            purpose="git_push",
+            user_confirmed=True,
+            workspace_id=workspace_id,
+            uses=5,
+        )
+        try:
+            pending = repo.read_checkpoint("push_tx")
+        except GitError as exc:
+            raise GitError("push_checkpoint_corrupt") from exc
+        if pending:
+            resolved = self._reconcile_push_tx(
+                repo, client, workspace_id, pending, url, credential, detail
+            )
+            if resolved.get("verified"):
+                return resolved["result"]
+            state_after = self._compute_push_state(repo, workspace_id, target)
+            if (
+                state_after["status"] != "ready"
+                or state_after["preview_id"] != preview_id
+                or state_after["local_head"] != preview["local_head"]
+                or state_after["remote_sha"] != preview["remote_sha"]
+            ):
+                if state_after["reason"] in ("non_fast_forward", "no_upstream"):
+                    raise GitError(state_after["reason"])
+                raise GitError("stale_push_preview")
+
+        ref_name = f"refs/heads/{target}"
+        advertised = client.fetch_receive_advertisement(
+            url, credential=credential, workspace_id=workspace_id, egress_detail=detail
+        )
+        remote_sha = str(advertised.refs.get(ref_name) or "")
+        if not remote_sha:
+            raise GitError("no_upstream")
+        if remote_sha != preview["remote_sha"]:
+            try:
+                repo.write_ref(f"refs/remotes/origin/{target}", remote_sha)
+            except GitError:
+                pass
+            self._git_audit(
+                "push_remote_moved",
+                workspace_id,
+                branch=target,
+                previewed_remote=preview["remote_sha"],
+                remote_sha=remote_sha,
+            )
+            raise GitError("remote_moved_stale_preview")
+        new_sha = str(preview["local_head"])
+        if not repo.is_ancestor(remote_sha, new_sha):
+            raise GitError("non_fast_forward")
+        pack_bytes, _object_count = repo.pack_for_push(new_sha, remote_sha)
+        checkpoint = {
+            "tx_id": uuid.uuid4().hex,
+            "workspace_id": workspace_id,
+            "branch": target,
+            "ref": ref_name,
+            "old_remote": remote_sha,
+            "local_head": new_sha,
+            "remote": preview["remote"],
+            "state": "prepared",
+            "ts": time.time(),
+        }
+        repo.write_checkpoint("push_tx", checkpoint)
+        checkpoint["state"] = "sending"
+        repo.write_checkpoint("push_tx", checkpoint)
+        uncertain_codes = {
+            "network_unavailable",
+            "download_too_large",
+            "push_no_status",
+            "http_502",
+            "http_503",
+            "http_504",
+            "http_500",
+            "http_408",
+        }
+        try:
+            client.send_receive_pack(
+                url,
+                old_sha=remote_sha,
+                new_sha=new_sha,
+                ref_name=ref_name,
+                pack_bytes=pack_bytes,
+                advertised_capabilities=advertised.capabilities,
+                credential=credential,
+                workspace_id=workspace_id,
+                egress_detail=detail,
+            )
+        except GitError as exc:
+            if exc.code not in uncertain_codes:
+                repo.clear_checkpoint("push_tx")
+                raise
+            checkpoint["state"] = "unknown"
+            checkpoint["last_error"] = exc.code
+            repo.write_checkpoint("push_tx", checkpoint)
+            self._git_audit(
+                "push_result_uncertain",
+                workspace_id,
+                branch=target,
+                commit_sha=new_sha,
+                reason=exc.code,
+            )
+            try:
+                after = client.fetch_receive_advertisement(
+                    url, credential=credential, workspace_id=workspace_id, egress_detail=detail
+                )
+            except GitError as exc2:
+                raise GitError("push_result_unknown", exc2.code) from exc2
+            remote_after = str(after.refs.get(ref_name) or "")
+            if remote_after == new_sha:
+                result = self._finish_push_verified(
+                    repo, workspace_id, target, new_sha, remote_sha, preview["remote"]
+                )
+                self._git_audit(
+                    "push_resumed_verified",
+                    workspace_id,
+                    branch=target,
+                    commit_sha=new_sha,
+                    old_remote=remote_sha,
+                )
+                return result
+            if remote_after == remote_sha:
+                repo.clear_checkpoint("push_tx")
+                raise GitError("network_unavailable") from exc
+            repo.clear_checkpoint("push_tx")
+            raise GitError("remote_moved_stale_preview") from exc
+        try:
+            verified = client.fetch_receive_advertisement(
+                url, credential=credential, workspace_id=workspace_id, egress_detail=detail
+            )
+        except GitError as exc:
+            checkpoint["state"] = "unknown"
+            checkpoint["last_error"] = exc.code
+            repo.write_checkpoint("push_tx", checkpoint)
+            raise GitError("push_result_unknown", exc.code) from exc
+        remote_after = str(verified.refs.get(ref_name) or "")
+        if remote_after != new_sha:
+            checkpoint["state"] = "unknown"
+            repo.write_checkpoint("push_tx", checkpoint)
+            self._git_audit(
+                "push_verification_failed",
+                workspace_id,
+                branch=target,
+                commit_sha=new_sha,
+                remote_sha=remote_after,
+            )
+            raise GitError("push_verification_failed")
+        result = self._finish_push_verified(repo, workspace_id, target, new_sha, remote_sha, preview["remote"])
+        return result
+
+    def git_push(
+        self,
+        workspace_id: str,
+        branch: str | None = None,
+        preview_id: str = "",
+        *,
+        user_confirmed: bool = False,
+        user_confirmed_network: bool = False,
+    ) -> dict[str, Any]:
+        if not user_confirmed:
+            self._record_git_failure(workspace_id, "push", "explicit_push_approval_required", stage="permission")
+            raise PermissionError("explicit_push_approval_required")
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            branches = repo.branches()
+            current = str(branches.get("current") or "")
+            target = str(branch or current or "").strip()
+            local_map = branches.get("local") or {}
+            local_sha = str(local_map.get(target) or "")
+            remote_redacted = ""
+            try:
+                url = repo.remote_url()
+                remote_redacted = self._redact_remote(url)
+            except GitError:
+                url = ""
+            if recovery.get("state") not in ("none", "completed"):
+                self._record_git_failure(
+                    workspace_id,
+                    "push",
+                    "commit_state_ambiguous",
+                    stage="recovery",
+                    branch=target,
+                    commit_sha=local_sha,
+                    remote=remote_redacted,
+                )
+                raise GitError("commit_state_ambiguous")
+            if not url:
+                self._record_git_failure(
+                    workspace_id,
+                    "push",
+                    "no_remote",
+                    stage="remote",
+                    branch=target,
+                    commit_sha=local_sha,
+                )
+                raise GitError("no_remote")
+            if not user_confirmed_network:
+                host = (urlparse(url).hostname or "").lower()
+                slug = self._repo_slug(url)
+                detail = f"repo={host}/{slug} branch={target} commit={local_sha}"
+                self.egress.ledger.record(
+                    destination=host,
+                    port=443,
+                    purpose="git_push",
+                    workspace_id=workspace_id,
+                    bytes_out=0,
+                    bytes_in=0,
+                    allowed=False,
+                    reason="network_permission_required",
+                    detail=detail,
+                )
+                self._record_git_failure(
+                    workspace_id,
+                    "push",
+                    "network_permission_required",
+                    stage="network",
+                    branch=target,
+                    commit_sha=local_sha,
+                    remote=remote_redacted,
+                )
+                raise PermissionError("network_permission_required")
+            try:
+                return self._execute_push(repo, workspace_id, target, str(preview_id or ""))
+            except GitError as exc:
+                stage = self._push_stage(exc.code)
+                self._record_git_failure(
+                    workspace_id,
+                    "push",
+                    exc.code,
+                    stage=stage,
+                    branch=target,
+                    commit_sha=local_sha,
+                    remote=remote_redacted,
+                )
+                raise
 
     # -- project index -----------------------------------------------------
 

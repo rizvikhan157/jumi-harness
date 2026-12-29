@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import dev.jumi.voice.JumiCoreBridge
 import dev.jumi.voice.JumiRuntime
@@ -116,11 +117,107 @@ class PocketRuntimeActivity : Activity() {
         val fixBtn = findViewById<Button>(id("pocket_fix_button"))
         val taskStatusBtn = findViewById<Button>(id("pocket_task_status_button"))
         val stopTestsBtn = findViewById<Button>(id("pocket_stop_tests_button"))
+        val gitStateText = findViewById<TextView>(id("pocket_git_state_text"))
+        val gitRefreshBtn = findViewById<Button>(id("pocket_git_refresh_button"))
+        val commitPreviewBtn = findViewById<Button>(id("pocket_commit_preview_button"))
+        val commitMessageInput = findViewById<EditText>(id("pocket_commit_message_input"))
+        val commitFilesContainer = findViewById<LinearLayout>(id("pocket_commit_files_container"))
+        val commitApprovalBox = findViewById<CheckBox>(id("pocket_commit_approval_checkbox"))
+        val commitBtn = findViewById<Button>(id("pocket_commit_button"))
+        val pushPreviewBtn = findViewById<Button>(id("pocket_push_preview_button"))
+        val pushBtn = findViewById<Button>(id("pocket_push_button"))
+        val pushNetworkBox = findViewById<CheckBox>(id("pocket_push_network_checkbox"))
         var pendingEditSha = ""
         var pendingEditPath = ""
         var pendingEditText = ""
         var pendingPatchId = ""
         var activeTaskId = ""
+        var pendingCommitPreviewId = ""
+        var pendingCommitPathsJson = ""
+        var pendingCommitSuggestion = ""
+        var pendingPushPreviewId = ""
+        var pendingPushBranch = ""
+        var populatingCommitFiles = false
+
+        fun parseJsonArray(raw: String): JSONArray = try {
+            JSONArray(raw)
+        } catch (t: Throwable) {
+            JSONArray()
+        }
+
+        fun collectSelectedCommitPaths(): String {
+            val checked = JSONArray()
+            for (i in 0 until commitFilesContainer.childCount) {
+                val child = commitFilesContainer.getChildAt(i)
+                if (child is CheckBox && child.isChecked) {
+                    val path = child.tag as? String ?: ""
+                    if (path.isNotBlank()) checked.put(path)
+                }
+            }
+            return checked.toString()
+        }
+
+        fun populateCommitFiles(filesJson: String) {
+            populatingCommitFiles = true
+            commitFilesContainer.removeAllViews()
+            val arr = parseJsonArray(filesJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val path = obj.optString("path", "")
+                if (path.isBlank()) continue
+                val selected = obj.optBoolean("selected", false)
+                val blocked = obj.optBoolean("blocked", false)
+                val blockReason = obj.optString("block_reason", "")
+                val change = obj.optString("change", "modified")
+                val box = CheckBox(this)
+                box.tag = path
+                box.text = if (blocked) "$change $path  [blocked: $blockReason]" else "$change $path"
+                box.isChecked = selected
+                box.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                box.setOnCheckedChangeListener { _, _ ->
+                    if (populatingCommitFiles) return@setOnCheckedChangeListener
+                    if (pendingCommitPreviewId.isNotBlank()) {
+                        pendingCommitPreviewId = ""
+                        diffText.text = "Selection changed — tap Review commit again to bind a fresh approval to the exact diff."
+                    }
+                }
+                commitFilesContainer.addView(box)
+            }
+            populatingCommitFiles = false
+        }
+
+        fun renderGitState(reply: JumiCoreBridge.PocketReply) {
+            if (!reply.ok) {
+                gitStateText.text = "Git state unavailable: ${reply.reason.ifBlank { "unknown" }}"
+                return
+            }
+            val branch = reply.branch.ifBlank { "(detached)" }
+            val lastCommit = reply.lastCommitSha.take(7).ifBlank { "none" }
+            val result = reply.lastResult.ifBlank { "none" }
+            gitStateText.text =
+                "Branch: $branch | Ahead: ${reply.aheadCount} | Behind: ${reply.behindCount}\n" +
+                "Last commit: $lastCommit | Last result: $result\n" +
+                "Remote: ${reply.remote.ifBlank { "none" }} | Head: ${reply.headCommit.take(7)}"
+        }
+
+        fun refreshGitState(workspaceId: String) {
+            val transport = pocketTransport()
+            if (transport == null) {
+                gitStateText.text = "Pocket Runtime transport unavailable."
+                return
+            }
+            executor.execute {
+                val reply = transport.pocketGitState(workspaceId)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId == workspaceId) {
+                        renderGitState(reply)
+                    }
+                }
+            }
+        }
 
         runBtn.isEnabled = false
         depsBox.isEnabled = false
@@ -140,6 +237,14 @@ class PocketRuntimeActivity : Activity() {
                     approveBox.isChecked = false
                     depsBox.isChecked = false
                     runBtn.isEnabled = false
+                    pendingCommitPreviewId = ""
+                    pendingCommitPathsJson = ""
+                    pendingPushPreviewId = ""
+                    pendingPushBranch = ""
+                    commitFilesContainer.removeAllViews()
+                    commitApprovalBox.isChecked = false
+                    pushNetworkBox.isChecked = false
+                    refreshGitState(state.workspaceId)
                 }
                 return@setOnClickListener
             }
@@ -192,6 +297,14 @@ class PocketRuntimeActivity : Activity() {
                     approveBox.isChecked = false
                     depsBox.isChecked = false
                     runBtn.isEnabled = false
+                    pendingCommitPreviewId = ""
+                    pendingCommitPathsJson = ""
+                    pendingPushPreviewId = ""
+                    pendingPushBranch = ""
+                    commitFilesContainer.removeAllViews()
+                    commitApprovalBox.isChecked = false
+                    pushNetworkBox.isChecked = false
+                    refreshGitState(reply.workspaceId)
                 }
             }
         }
@@ -600,6 +713,205 @@ class PocketRuntimeActivity : Activity() {
                     } else {
                         "Blocked: ${reply.reason}"
                     }
+                }
+            }
+        }
+
+        gitRefreshBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                gitStateText.text = "Inspect a repository first."
+            } else {
+                gitStateText.text = "Reading Git state..."
+                refreshGitState(wid)
+            }
+        }
+
+        commitPreviewBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                diffText.text = "Inspect a repository first."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport()
+            if (transport == null) {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val selectedJson = if (commitFilesContainer.childCount > 0) collectSelectedCommitPaths() else ""
+            pendingCommitPreviewId = ""
+            diffText.text = "Building commit preview (selected diff + secret guard)..."
+            executor.execute {
+                val reply = transport.pocketGitCommitPreview(wid, selectedJson)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                    if (!reply.ok) {
+                        pendingCommitPreviewId = ""
+                        commitFilesContainer.removeAllViews()
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "commit_preview_failed" }}"
+                    } else {
+                        populateCommitFiles(reply.filesJson)
+                        pendingCommitPathsJson = reply.selectedPathsJson
+                        pendingCommitPreviewId = reply.previewId
+                        if (reply.messageSuggestion.isNotBlank() &&
+                            (commitMessageInput.text.isBlank() || commitMessageInput.text.toString() == pendingCommitSuggestion)
+                        ) {
+                            commitMessageInput.setText(reply.messageSuggestion)
+                        }
+                        pendingCommitSuggestion = reply.messageSuggestion
+                        commitApprovalBox.isChecked = false
+                        if (reply.status == "ready") {
+                            diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } +
+                                "\n\nSelected: ${reply.selectedPathsJson}\n" +
+                                "Uncheck any file to exclude it, edit the message, tick the commit approval box, then Approve & commit."
+                        } else {
+                            diffText.text = "Commit blocked: ${reply.reason.ifBlank { "unknown" }}\n" +
+                                "Blocked files: ${reply.blockedFilesJson}\n" +
+                                "Uncheck blocked files and tap Review commit again. Secrets are never displayed.\n\n" +
+                                reply.diffText
+                        }
+                    }
+                    refreshGitState(wid)
+                }
+            }
+        }
+
+        commitBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                diffText.text = "Inspect a repository first."
+                return@setOnClickListener
+            }
+            if (pendingCommitPreviewId.isBlank()) {
+                diffText.text = "Review the exact commit diff first."
+                return@setOnClickListener
+            }
+            if (!commitApprovalBox.isChecked) {
+                diffText.text = "Tick the commit approval box to confirm this exact diff, file list, branch and HEAD."
+                return@setOnClickListener
+            }
+            val message = commitMessageInput.text.toString().trim()
+            if (message.isEmpty()) {
+                diffText.text = "Write a commit message first."
+                return@setOnClickListener
+            }
+            val selectedJson = if (commitFilesContainer.childCount > 0) {
+                collectSelectedCommitPaths()
+            } else {
+                pendingCommitPathsJson
+            }
+            if (commitFilesContainer.childCount > 0 && selectedJson != pendingCommitPathsJson) {
+                pendingCommitPreviewId = ""
+                diffText.text = "Selection changed since preview — tap Review commit again."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport()
+            if (transport == null) {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val previewId = pendingCommitPreviewId
+            diffText.text = "Committing the approved changes locally..."
+            executor.execute {
+                val reply = transport.pocketGitCommit(wid, message, selectedJson, previewId, true)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                    pendingCommitPreviewId = ""
+                    commitApprovalBox.isChecked = false
+                    if (!reply.ok) {
+                        diffText.text = "Commit failed: ${reply.reason.ifBlank { "unknown" }}. Local HEAD was not changed."
+                    } else {
+                        commitFilesContainer.removeAllViews()
+                        commitMessageInput.setText("")
+                        pendingCommitSuggestion = ""
+                        diffText.text = "Committed ${reply.commitSha.take(7)} on ${reply.branch}. " +
+                            "Local only — review the push separately."
+                    }
+                    refreshGitState(wid)
+                }
+            }
+        }
+
+        pushPreviewBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                diffText.text = "Inspect a repository first."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport()
+            if (transport == null) {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            pendingPushPreviewId = ""
+            pendingPushBranch = ""
+            diffText.text = "Preparing push preview..."
+            executor.execute {
+                val reply = transport.pocketGitPushPreview(wid, "")
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                    if (!reply.ok) {
+                        pendingPushPreviewId = ""
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "push_preview_failed" }}"
+                    } else {
+                        val lines = parseStringArray(reply.filesJson)
+                        val header = "Push preview: ${reply.status}" +
+                            (if (reply.reason.isNotBlank()) " (${reply.reason})" else "") + "\n" +
+                            "Remote: ${reply.remote.ifBlank { "none" }} | Branch: ${reply.branch}\n" +
+                            "Ahead: ${reply.aheadCount} | Behind: ${reply.behindCount} | Remote ref: ${reply.remoteSha.take(7)}\n"
+                        if (reply.status == "ready") {
+                            pendingPushPreviewId = reply.previewId
+                            pendingPushBranch = reply.branch
+                            pushNetworkBox.isChecked = false
+                            diffText.text = header +
+                                (if (lines.isEmpty()) "No commits ahead." else lines.joinToString("\n")) +
+                                "\n\nSeparate approval required: tick the push approval + network permission box, then Approve & push."
+                        } else {
+                            diffText.text = header +
+                                (if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n") +
+                                "Push is blocked until this is resolved. No force-push is available."
+                        }
+                    }
+                    refreshGitState(wid)
+                }
+            }
+        }
+
+        pushBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                diffText.text = "Inspect a repository first."
+                return@setOnClickListener
+            }
+            if (pendingPushPreviewId.isBlank()) {
+                diffText.text = "Review the push first."
+                return@setOnClickListener
+            }
+            if (!pushNetworkBox.isChecked) {
+                diffText.text = "Tick the push approval + network permission box for this push only."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport()
+            if (transport == null) {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val previewId = pendingPushPreviewId
+            val branch = pendingPushBranch
+            diffText.text = "Checking the remote ref before push (no force-push)..."
+            executor.execute {
+                val reply = transport.pocketGitPush(wid, branch, previewId, true)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                    pendingPushPreviewId = ""
+                    if (!reply.ok) {
+                        diffText.text = "Push failed at ${reply.stage.ifBlank { "push" }}: ${reply.reason.ifBlank { "unknown" }}.\n" +
+                            "Local commit was kept. Tap Review push for a fresh preview before retrying."
+                    } else {
+                        pushNetworkBox.isChecked = false
+                        diffText.text = "Pushed ${reply.branch} to ${reply.remote} (${reply.commitSha.take(7)}) — remote verified: ${reply.verified}"
+                    }
+                    refreshGitState(wid)
                 }
             }
         }

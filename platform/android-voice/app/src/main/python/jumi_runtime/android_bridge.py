@@ -5706,6 +5706,162 @@ def pocket_git_diff(workspace_id, rev_a="", rev_b="", path=""):
         return _hub_fail(_pocket_reason(exc))
 
 
+def _pocket_paths_arg(raw, *, allow_blank_as_none):
+    text = str(raw or "").strip()
+    if not text:
+        if allow_blank_as_none:
+            return None
+        raise ValueError("invalid_selection")
+    data = json.loads(text)
+    if not isinstance(data, list) or any(not isinstance(item, str) or not item for item in data):
+        raise ValueError("invalid_selection")
+    return data
+
+
+def pocket_git_state(workspace_id):
+    try:
+        state = _ensure_hub().pocket.git_state(str(workspace_id or ""))
+        lines = (
+            [f"M {p}" for p in state.get("modified", [])]
+            + [f"D {p}" for p in state.get("deleted", [])]
+            + [f"? {p}" for p in state.get("untracked", [])]
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "branch": str(state.get("branch") or ""),
+            "head": str(state.get("head") or ""),
+            "status": "clean" if state.get("clean") else "dirty",
+            "remote": str(state.get("remote") or ""),
+            "ahead_count": int(state.get("ahead_count") or 0),
+            "behind_count": int(state.get("behind_count") or 0),
+            "ahead_json": json.dumps(state.get("ahead") or []),
+            "last_commit_sha": str(state.get("last_commit_sha") or ""),
+            "last_result": str(state.get("last_result_text") or ""),
+            "files_json": json.dumps(lines if lines else ["clean"]),
+            "state_text": json.dumps(state),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_commit_preview(workspace_id, selected_paths_json=""):
+    try:
+        paths = _pocket_paths_arg(selected_paths_json, allow_blank_as_none=True)
+        preview = _ensure_hub().pocket.git_commit_preview(str(workspace_id or ""), paths)
+        return {
+            "ok": True,
+            "reason": str(preview.get("reason") or ""),
+            "workspace_id": str(workspace_id or ""),
+            "status": str(preview.get("status") or ""),
+            "preview_id": str(preview.get("preview_id") or ""),
+            "branch": str(preview.get("branch") or ""),
+            "head": str(preview.get("head") or ""),
+            "diff_text": str(preview.get("diff") or ""),
+            "message_suggestion": str(preview.get("message_suggestion") or ""),
+            "files_json": json.dumps(preview.get("files") or []),
+            "selected_paths_json": json.dumps(preview.get("selected_paths") or []),
+            "blocked_files_json": json.dumps(preview.get("blocked_files") or []),
+            "state_text": json.dumps(preview),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_commit(workspace_id, message, selected_paths_json, preview_id, user_confirmed):
+    try:
+        paths = _pocket_paths_arg(selected_paths_json, allow_blank_as_none=False)
+        result = _ensure_hub().pocket.git_commit(
+            str(workspace_id or ""),
+            str(message or ""),
+            str(preview_id or ""),
+            paths,
+            user_confirmed=_bool_arg(user_confirmed),
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or "committed"),
+            "branch": str(result.get("branch") or ""),
+            "head": str(result.get("head") or result.get("commit_sha") or ""),
+            "commit_sha": str(result.get("commit_sha") or ""),
+            "files_json": json.dumps(result.get("files") or []),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_push_preview(workspace_id, branch=""):
+    try:
+        result = _ensure_hub().pocket.git_push_preview(
+            str(workspace_id or ""), str(branch or "").strip() or None
+        )
+        lines = [f"{c.get('short', '')} {c.get('subject', '')}" for c in result.get("ahead") or []]
+        return {
+            "ok": True,
+            "reason": str(result.get("reason") or ""),
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or ""),
+            "preview_id": str(result.get("preview_id") or ""),
+            "branch": str(result.get("branch") or ""),
+            "remote": str(result.get("remote") or ""),
+            "remote_sha": str(result.get("remote_sha") or ""),
+            "head": str(result.get("local_head") or ""),
+            "ahead_count": int(result.get("ahead_count") or 0),
+            "behind_count": int(result.get("behind_count") or 0),
+            "ahead_json": json.dumps(result.get("ahead") or []),
+            "files_json": json.dumps(lines),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_push(workspace_id, branch, preview_id, user_confirmed_network):
+    try:
+        confirmed = _bool_arg(user_confirmed_network)
+        result = _ensure_hub().pocket.git_push(
+            str(workspace_id or ""),
+            str(branch or "").strip() or None,
+            str(preview_id or ""),
+            user_confirmed=confirmed,
+            user_confirmed_network=confirmed,
+        )
+        lines = [
+            f"remote {result.get('remote', '')}",
+            f"branch {result.get('branch', '')}",
+            f"commit {str(result.get('commit_sha') or '')[:12]}",
+            f"verified {bool(result.get('verified'))}",
+        ]
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or "pushed"),
+            "stage": str(result.get("stage") or ""),
+            "verified": bool(result.get("verified")),
+            "branch": str(result.get("branch") or ""),
+            "remote": str(result.get("remote") or ""),
+            "remote_sha": str(result.get("remote_sha") or ""),
+            "commit_sha": str(result.get("commit_sha") or ""),
+            "head": str(result.get("commit_sha") or ""),
+            "files_json": json.dumps(lines),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        reply = _hub_fail(_pocket_error_code(exc))
+        try:
+            last = _ensure_hub().pocket.git_state(str(workspace_id or "")).get("last_result") or {}
+            if last.get("action") == "push":
+                reply["stage"] = str(last.get("stage") or "")
+        except Exception:  # noqa: BLE001 - stage enrichment is best effort
+            pass
+        return reply
+
+
 def pocket_index(workspace_id, query=""):
     try:
         pocket = _ensure_hub().pocket

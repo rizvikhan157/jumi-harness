@@ -26,6 +26,7 @@ import difflib
 import fnmatch
 import hashlib
 import heapq
+import json
 import os
 import re
 import shutil
@@ -33,6 +34,7 @@ import struct
 import tempfile
 import time
 import urllib.error
+import uuid
 import urllib.request
 import zlib
 from dataclasses import dataclass, field
@@ -150,10 +152,10 @@ class AdvertisedRefs:
     shallow: tuple[str, ...] = ()
 
 
-def parse_advertisement(body: bytes) -> AdvertisedRefs:
+def parse_advertisement(body: bytes, service: str = "git-upload-pack") -> AdvertisedRefs:
     reader = PktReader(body)
     first = reader.next()
-    if first is None or not first.startswith(b"# service=git-upload-pack"):
+    if first is None or not first.startswith(f"# service={service}".encode("ascii")):
         raise GitError("not_git_smart_http")
     if reader.next() is not None:
         raise GitError("malformed_advertisement")
@@ -421,6 +423,7 @@ class GitHttpClient:
         credential: GitCredential | None = None,
         headers: dict[str, str] | None = None,
         body: bytes | None = None,
+        egress_detail: str = "",
     ) -> bytes:
         current = url
         carried_credential = credential
@@ -428,7 +431,9 @@ class GitHttpClient:
             validate_https_target(current, allowed_hosts=GIT_ALLOWED_HOSTS)
             grant = None
             if self.egress is not None:
-                grant = self.egress.authorize(current, purpose=purpose, workspace_id=workspace_id)
+                grant = self.egress.authorize(
+                    current, purpose=purpose, workspace_id=workspace_id, detail=egress_detail
+                )
             req_headers = {
                 "User-Agent": "Jumi-Pocket-Git/1.0",
                 "Accept": "*/*",
@@ -448,6 +453,7 @@ class GitHttpClient:
                         workspace_id=workspace_id,
                         bytes_out=len(body or b""),
                         bytes_in=0,
+                        detail=egress_detail,
                     )
                 if carried_credential is not None and exc.detail:
                     raise GitError(exc.code, carried_credential.redact(exc.detail)) from exc
@@ -462,6 +468,7 @@ class GitHttpClient:
                     workspace_id=workspace_id,
                     bytes_out=len(body or b""),
                     bytes_in=len(resp_body),
+                    detail=egress_detail,
                 )
             if status in (301, 302, 303, 307, 308):
                 location = (resp_headers.get("location") or "").strip()
@@ -529,6 +536,169 @@ class GitHttpClient:
         if cancel_check is not None and cancel_check():
             raise CloneCancelled()
         return parse_fetch_response(body)
+
+    def fetch_receive_advertisement(
+        self,
+        url: str,
+        *,
+        credential: GitCredential | None = None,
+        workspace_id: str = "",
+        egress_detail: str = "",
+    ) -> AdvertisedRefs:
+        target = f"{url.rstrip('/')}/info/refs?service=git-receive-pack"
+        body = self.request(
+            "GET",
+            target,
+            purpose="git_push",
+            workspace_id=workspace_id,
+            credential=credential,
+            headers={"Accept": "application/x-git-receive-pack-advertisement"},
+            egress_detail=egress_detail,
+        )
+        return parse_advertisement(body, service="git-receive-pack")
+
+    def send_receive_pack(
+        self,
+        url: str,
+        *,
+        old_sha: str,
+        new_sha: str,
+        ref_name: str,
+        pack_bytes: bytes,
+        advertised_capabilities: frozenset[str] | set[str],
+        credential: GitCredential | None = None,
+        workspace_id: str = "",
+        egress_detail: str = "",
+    ) -> dict[str, Any]:
+        caps = set(advertised_capabilities)
+        chosen: list[str] = []
+        sideband = False
+        report_status = "report-status" in caps or "report-status-v2" in caps
+        if "report-status" in caps:
+            chosen.append("report-status")
+        elif "report-status-v2" in caps:
+            chosen.append("report-status-v2")
+        if "side-band-64k" in caps:
+            chosen.append("side-band-64k")
+            sideband = True
+        elif "side-band" in caps:
+            chosen.append("side-band")
+            sideband = True
+        if any(c.startswith("agent=") for c in caps):
+            chosen.append("agent=Jumi-Pocket-Git/1.0")
+        command = f"{old_sha} {new_sha} {ref_name}"
+        if chosen:
+            command += "\x00" + " ".join(chosen)
+        command += "\n"
+        payload = pkt_line(command.encode("utf-8")) + _FLUSH + pack_bytes
+        body = self.request(
+            "POST",
+            f"{url.rstrip('/')}/git-receive-pack",
+            purpose="git_push",
+            workspace_id=workspace_id,
+            credential=credential,
+            headers={"Content-Type": "application/x-git-receive-pack-request"},
+            body=payload,
+            egress_detail=egress_detail,
+        )
+        if not report_status and not sideband:
+            return {"status": "ok", "refs": {ref_name: "ok"}, "unpack": "ok"}
+        try:
+            return parse_receive_pack_response(body, ref_name=ref_name, sideband=sideband)
+        except GitError as exc:
+            if credential is not None and exc.detail:
+                raise GitError(exc.code, credential.redact(exc.detail)) from exc
+            raise
+
+
+def build_pack(objects: list[tuple[str, bytes]]) -> bytes:
+    type_codes = {"commit": 1, "tree": 2, "blob": 3, "tag": 4}
+    out = bytearray()
+    out += b"PACK" + struct.pack(">II", 2, len(objects))
+    for obj_type, data in objects:
+        code = type_codes.get(obj_type)
+        if code is None:
+            raise GitError("unsupported_pack_object")
+        size = len(data)
+        first = (code << 4) | (size & 0x0F)
+        size >>= 4
+        if size:
+            first |= 0x80
+        out.append(first)
+        while size:
+            nxt = size & 0x7F
+            size >>= 7
+            if size:
+                nxt |= 0x80
+            out.append(nxt)
+        out += zlib.compress(data)
+    out += hashlib.sha1(bytes(out)).digest()
+    return bytes(out)
+
+
+def parse_receive_pack_response(body: bytes, *, ref_name: str, sideband: bool) -> dict[str, Any]:
+    if sideband:
+        reader = PktReader(body)
+        inner = bytearray()
+        remote_error = False
+        while not reader.at_end():
+            line = reader.next()
+            if line is None:
+                break
+            if not line:
+                continue
+            channel, payload = line[:1], line[1:]
+            if channel == b"\x01":
+                inner += payload
+            elif channel == b"\x02":
+                continue
+            elif channel == b"\x03":
+                remote_error = True
+                continue
+        if remote_error and not inner:
+            raise GitError("push_remote_error")
+        status_body = bytes(inner)
+    else:
+        status_body = body
+    if not status_body:
+        raise GitError("push_no_status")
+    status_reader = PktReader(status_body)
+    unpack = ""
+    refs: dict[str, str] = {}
+    while not status_reader.at_end():
+        line = status_reader.next()
+        if line is None:
+            break
+        text = line.rstrip(b"\n").decode("utf-8", errors="replace")
+        if text.startswith("unpack "):
+            unpack = text[7:].strip()
+        elif text.startswith("ok "):
+            refs[text[3:].strip()] = "ok"
+        elif text.startswith("ng "):
+            parts = text[3:].strip().split(" ", 1)
+            ref = parts[0]
+            reason = parts[1].strip() if len(parts) > 1 else "rejected"
+            refs[ref] = reason
+        elif text:
+            refs[ref_name] = text[:80]
+    if unpack and unpack != "ok":
+        raise GitError("push_unpack_failed")
+    result = refs.get(ref_name)
+    if result is None:
+        raise GitError("push_no_status")
+    if result != "ok":
+        lowered = result.lower()
+        if (
+            "non-fast-forward" in lowered
+            or "fetch first" in lowered
+            or "stale info" in lowered
+            or "failed to update ref" in lowered
+        ):
+            raise GitError("non_fast_forward")
+        raise GitError("push_rejected", result[:80])
+    if unpack != "ok":
+        raise GitError("push_no_status")
+    return {"status": "ok", "refs": refs, "unpack": unpack}
 
 
 # -- packfiles & deltas ----------------------------------------------------
@@ -1117,6 +1287,56 @@ class GitRepo:
             return []
         return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if _SHA_RE.fullmatch(line.strip())]
 
+    def remote_url(self) -> str:
+        config = self.git_dir / "config"
+        if not config.is_file():
+            raise GitError("no_remote")
+        in_origin = False
+        for raw_line in config.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if line.startswith("["):
+                in_origin = line == '[remote "origin"]'
+                continue
+            if not in_origin:
+                continue
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "url":
+                url = value.strip()
+                host = url.split("://", 1)[-1].split("/", 1)[0]
+                if "@" in host or "\\" in url or " " in url:
+                    raise GitError("credential_in_url_rejected")
+                return url
+        raise GitError("no_remote")
+
+    # -- crash-safe checkpoints -------------------------------------------
+
+    def _checkpoint_path(self, name: str) -> Path:
+        if name not in {"commit_tx", "push_tx"}:
+            raise GitError("invalid_checkpoint")
+        return self.git_dir / f"jumi-{name}.json"
+
+    def write_checkpoint(self, name: str, data: dict[str, Any]) -> None:
+        path = self._checkpoint_path(name)
+        self._write_text(path, json.dumps(data, sort_keys=True) + "\n")
+
+    def read_checkpoint(self, name: str) -> dict[str, Any] | None:
+        path = self._checkpoint_path(name)
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise GitError("checkpoint_corrupt", name) from exc
+        if not isinstance(data, dict):
+            raise GitError("checkpoint_corrupt", name)
+        return data
+
+    def clear_checkpoint(self, name: str) -> None:
+        try:
+            self._checkpoint_path(name).unlink()
+        except FileNotFoundError:
+            pass
+
     # -- history / trees ---------------------------------------------------
 
     def commit_info(self, sha: str) -> CommitInfo:
@@ -1327,6 +1547,402 @@ class GitRepo:
                 mode = "100755" if os.access(full, os.X_OK) else "100644"
                 files[rel] = (mode, sha)
         return files, ignore_rules
+
+    def worktree_entry(self, rel_path: str) -> tuple[str, str] | None:
+        target = self._validate_worktree_path(rel_path)
+        if target.is_symlink():
+            raise GitError("unsupported_symlink", rel_path)
+        if not target.exists():
+            return None
+        if not target.is_file():
+            raise GitError("not_a_file", rel_path)
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            raise GitError("file_unreadable", rel_path) from exc
+        mode = "100755" if os.access(target, os.X_OK) else "100644"
+        return mode, _sha_of("blob", raw)
+
+    def assert_commit_supported(self) -> tuple[str, str]:
+        head_ref, head_sha = self.head_state()
+        if not head_sha:
+            raise GitError("missing_head")
+        if not head_ref or not head_ref.startswith("refs/heads/"):
+            raise GitError("detached_head")
+        for marker in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"):
+            if (self.git_dir / marker).exists():
+                raise GitError("repository_state_unsupported", marker)
+        for path, (mode, _sha) in self.tree_files(head_sha).items():
+            if mode == "160000" or path == ".gitmodules":
+                raise GitError("unsupported_submodule", path)
+            if mode not in _BLOB_MODES:
+                raise GitError("unsupported_tree_entry", path)
+        return head_ref, head_sha
+
+    def selection_snapshot(self, paths: list[str]) -> dict[str, Any]:
+        head_ref, head_sha = self.head_state()
+        if not head_sha:
+            raise GitError("missing_head")
+        base = self.tree_files(head_sha)
+        files: list[dict[str, Any]] = []
+        chunks: list[str] = []
+        for rel in sorted(set(paths)):
+            self._validate_worktree_path(rel)
+            old = base.get(rel)
+            old_bytes: bytes | None = None
+            if old is not None:
+                if old[0] not in _BLOB_MODES:
+                    raise GitError("unsupported_tree_entry", rel)
+                old_bytes = self.read_blob_text(old[1])
+            new = self.worktree_entry(rel)
+            if old is None and new is None:
+                raise GitError("file_not_changed", rel)
+            if old is not None and new is not None and old == new:
+                raise GitError("file_not_changed", rel)
+            new_bytes: bytes | None = None
+            if new is not None:
+                try:
+                    new_bytes = (self.root / rel).read_bytes()
+                except OSError as exc:
+                    raise GitError("file_unreadable", rel) from exc
+            change = "added" if old is None else "deleted" if new is None else "modified"
+            diff_piece = self._diff_file(rel, old_bytes, new_bytes)
+            chunks.append(diff_piece)
+            files.append(
+                {
+                    "path": rel,
+                    "change": change,
+                    "old_mode": old[0] if old else "",
+                    "mode": new[0] if new else "",
+                    "old_sha": old[1] if old else "",
+                    "new_sha": new[1] if new else "",
+                    "old_sha256": hashlib.sha256(old_bytes).hexdigest() if old_bytes is not None else "",
+                    "new_sha256": hashlib.sha256(new_bytes).hexdigest() if new_bytes is not None else "",
+                    "diff": diff_piece,
+                }
+            )
+        diff = "".join(chunks)
+        return {
+            "head": head_sha,
+            "branch": head_ref[len("refs/heads/") :] if head_ref else "",
+            "files": files,
+            "diff": diff,
+            "diff_sha256": hashlib.sha256(diff.encode("utf-8")).hexdigest(),
+        }
+
+    def _write_tree_from_files(self, files: dict[str, tuple[str, str]]) -> str:
+        root: dict[str, Any] = {}
+        for rel, entry in files.items():
+            parts = rel.split("/")
+            if any(p in {"", ".", ".."} or p.lower() == ".git" for p in parts):
+                raise GitError("invalid_tree_path", rel)
+            node = root
+            for part in parts[:-1]:
+                child = node.get(part)
+                if child is None:
+                    child = {}
+                    node[part] = child
+                elif not isinstance(child, dict):
+                    raise GitError("tree_conflict", rel)
+                node = child
+            if parts[-1] in node:
+                raise GitError("tree_conflict", rel)
+            node[parts[-1]] = entry
+
+        def write_node(node: dict[str, Any]) -> str:
+            entries: list[tuple[str, str, str]] = []
+            for name, value in node.items():
+                if isinstance(value, dict):
+                    entries.append(("40000", name, write_node(value)))
+                else:
+                    mode, sha = value
+                    entries.append((mode, name, sha))
+            entries.sort(key=lambda item: (item[1] + ("/" if item[0] == "40000" else "")).encode("utf-8"))
+            data = bytearray()
+            for mode, name, sha in entries:
+                data += f"{mode} {name}".encode("utf-8") + b"\x00" + bytes.fromhex(sha)
+            return self.write_object("tree", bytes(data))
+
+        return write_node(root)
+
+    @staticmethod
+    def _normalize_message(message: str) -> str:
+        text = str(message or "").replace("\r\n", "\n").replace("\r", "\n")
+        if "\x00" in text:
+            raise GitError("invalid_commit_message")
+        text = text.strip("\n").rstrip()
+        if not text.strip():
+            raise GitError("empty_commit_message")
+        if len(text.encode("utf-8")) > 5000:
+            raise GitError("commit_message_too_long")
+        return text + "\n"
+
+    def commit_selected(
+        self,
+        paths: list[str],
+        message: str,
+        *,
+        expected_files: list[dict[str, Any]],
+        fault_hook: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        head_ref, head_sha = self.assert_commit_supported()
+        branches = self.branches()
+        branch = str(branches.get("current") or "")
+        if not branch or branch != head_ref[len("refs/heads/") :]:
+            raise GitError("detached_head")
+        if any(p == ".gitmodules" for p in paths):
+            raise GitError("unsupported_submodule", ".gitmodules")
+        normalized = self._normalize_message(message)
+        snapshot = self.selection_snapshot(paths)
+        if snapshot["files"] != expected_files:
+            raise GitError("stale_preview")
+        base_files = {
+            path: (mode, sha)
+            for path, (mode, sha) in self.tree_files(head_sha).items()
+            if mode in _BLOB_MODES
+        }
+        files = dict(base_files)
+        for entry in snapshot["files"]:
+            rel = entry["path"]
+            if entry["change"] == "deleted":
+                files.pop(rel, None)
+                continue
+            try:
+                raw = (self.root / rel).read_bytes()
+            except OSError as exc:
+                raise GitError("file_unreadable", rel) from exc
+            written = self.write_object("blob", raw)
+            if written != entry["new_sha"] or written != _sha_of("blob", raw):
+                raise GitError("stale_preview")
+            files[rel] = (entry["mode"], written)
+        if files == base_files:
+            raise GitError("empty_commit")
+        tree_sha = self._write_tree_from_files(files)
+        head_info = self.commit_info(head_sha)
+        author_name = (head_info.author or "Jumi Pocket").replace("<", "").replace(">", "").strip() or "Jumi Pocket"
+        author_email = (
+            (head_info.author_email or "jumi-pocket@localhost").replace("<", "").replace(">", "").replace("\n", "").strip()
+            or "jumi-pocket@localhost"
+        )
+        ts = int(time.time())
+        ident = f"{author_name} <{author_email}> {ts} +0000"
+        commit_body = (
+            f"tree {tree_sha}\nparent {head_sha}\nauthor {ident}\ncommitter {ident}\n\n"
+        ).encode("utf-8") + normalized.encode("utf-8")
+        commit_sha = self.write_object("commit", commit_body)
+        checkpoint = {
+            "tx_id": uuid.uuid4().hex,
+            "base_head": head_sha,
+            "branch": branch,
+            "ref": head_ref,
+            "parent": head_sha,
+            "tree_sha": tree_sha,
+            "commit_sha": commit_sha,
+            "selected_paths": sorted(paths),
+            "file_count": len(snapshot["files"]),
+            "ts": int(time.time()),
+            "state": "prepared",
+        }
+        self.write_checkpoint("commit_tx", checkpoint)
+        if fault_hook is not None:
+            fault_hook("after_checkpoint")
+        self.write_ref(head_ref, commit_sha)
+        if fault_hook is not None:
+            fault_hook("after_ref")
+        self.write_index(self.tree_files(commit_sha))
+        if fault_hook is not None:
+            fault_hook("after_index")
+        self.clear_checkpoint("commit_tx")
+        return {
+            "commit_sha": commit_sha,
+            "parent": head_sha,
+            "tree_sha": tree_sha,
+            "branch": branch,
+            "files": [entry["path"] for entry in snapshot["files"]],
+            "file_count": len(snapshot["files"]),
+            "tx_id": checkpoint["tx_id"],
+        }
+
+    def recover_pending_commit(self) -> dict[str, Any]:
+        try:
+            checkpoint = self.read_checkpoint("commit_tx")
+        except GitError:
+            return {"state": "corrupt"}
+        if checkpoint is None:
+            return {"state": "none"}
+        ref = str(checkpoint.get("ref") or "")
+        base = str(checkpoint.get("base_head") or "")
+        commit_sha = str(checkpoint.get("commit_sha") or "")
+        tree_sha = str(checkpoint.get("tree_sha") or "")
+        branch = str(checkpoint.get("branch") or "")
+        if (
+            not ref.startswith("refs/heads/")
+            or not _SHA_RE.fullmatch(base)
+            or not _SHA_RE.fullmatch(commit_sha)
+            or not _SHA_RE.fullmatch(tree_sha)
+            or ref != f"refs/heads/{branch}"
+        ):
+            return {"state": "corrupt"}
+        current = self.read_ref(ref)
+        info_base = {
+            "tx_id": str(checkpoint.get("tx_id") or ""),
+            "branch": branch,
+            "base_head": base,
+            "tree_sha": tree_sha,
+            "selected_paths": list(checkpoint.get("selected_paths") or []),
+        }
+        if current == commit_sha:
+            if not self.has_object(commit_sha):
+                return {"state": "corrupt", **info_base}
+            info = self.commit_info(commit_sha)
+            if info.tree != tree_sha or (info.parents and info.parents[0] != base):
+                return {"state": "ambiguous", "current_head": current or "", **info_base}
+            self.write_index(self.tree_files(commit_sha))
+            self.clear_checkpoint("commit_tx")
+            return {
+                "state": "completed",
+                "resumed": True,
+                "commit_sha": commit_sha,
+                "parent": base,
+                "head": commit_sha,
+                **info_base,
+            }
+        if current == base:
+            if not self.has_object(commit_sha):
+                return {"state": "pending_missing_object", "current_head": current or "", **info_base}
+            info = self.commit_info(commit_sha)
+            if info.tree != tree_sha or tuple(info.parents) != (base,):
+                return {"state": "ambiguous", "current_head": current or "", **info_base}
+            self.write_ref(ref, commit_sha)
+            self.write_index(self.tree_files(commit_sha))
+            self.clear_checkpoint("commit_tx")
+            return {
+                "state": "completed",
+                "resumed": True,
+                "commit_sha": commit_sha,
+                "parent": base,
+                "head": commit_sha,
+                **info_base,
+            }
+        return {"state": "ambiguous", "current_head": current or "", "commit_sha": commit_sha, **info_base}
+
+    def _commit_reachable(self, start_sha: str) -> set[str]:
+        seen: set[str] = set()
+        shallow = set(self.read_shallow())
+        stack = [start_sha]
+        while stack:
+            sha = stack.pop()
+            if sha in seen:
+                continue
+            if not self.has_object(sha):
+                continue
+            info = self.commit_info(sha)
+            seen.add(sha)
+            if sha in shallow:
+                continue
+            for parent in info.parents:
+                if self.has_object(parent):
+                    stack.append(parent)
+        return seen
+
+    def is_ancestor(self, ancestor_sha: str, descendant_sha: str) -> bool:
+        if not _SHA_RE.fullmatch(ancestor_sha) or not _SHA_RE.fullmatch(descendant_sha):
+            return False
+        if ancestor_sha == descendant_sha:
+            return True
+        if not self.has_object(descendant_sha) or not self.has_object(ancestor_sha):
+            return False
+        return ancestor_sha in self._commit_reachable(descendant_sha)
+
+    def ahead_commits(self, branch: str, remote_sha: str) -> dict[str, Any]:
+        local_sha = self.read_ref(f"refs/heads/{branch}")
+        if not local_sha:
+            raise GitError("unknown_branch", branch)
+        if not remote_sha:
+            raise GitError("no_upstream", branch)
+        if not self.has_object(remote_sha):
+            return {
+                "local_head": local_sha,
+                "remote_sha": remote_sha,
+                "ahead": [],
+                "ahead_count": 0,
+                "behind_count": 0,
+                "fast_forward": False,
+                "diverged": True,
+                "remote_known": False,
+            }
+        remote_set = self._commit_reachable(remote_sha)
+        local_set = self._commit_reachable(local_sha)
+        ahead_infos = []
+        for sha in local_set - remote_set:
+            info = self.commit_info(sha)
+            ahead_infos.append(
+                {
+                    "sha": info.sha,
+                    "short": info.sha[:7],
+                    "subject": info.subject,
+                    "author": info.author,
+                    "timestamp": info.committer_ts,
+                }
+            )
+        ahead_infos.sort(key=lambda item: item["timestamp"], reverse=True)
+        ahead_infos = ahead_infos[:100]
+        fast_forward = remote_sha in local_set
+        return {
+            "local_head": local_sha,
+            "remote_sha": remote_sha,
+            "ahead": ahead_infos,
+            "ahead_count": len(ahead_infos),
+            "behind_count": len(remote_set - local_set),
+            "fast_forward": fast_forward,
+            "diverged": not fast_forward,
+            "remote_known": True,
+        }
+
+    def _collect_reachable_objects(self, start_sha: str, *, exclude: set[str] | None = None) -> set[str]:
+        seen: set[str] = set()
+        shallow = set(self.read_shallow())
+        stack = [start_sha]
+        while stack:
+            sha = stack.pop()
+            if sha in seen:
+                continue
+            if exclude is not None and sha in exclude:
+                continue
+            if not self.has_object(sha):
+                if exclude is not None:
+                    raise GitError("upstream_object_missing", sha[:8])
+                raise GitError("missing_object_for_push", sha[:8])
+            obj_type, data = self.read_object(sha)
+            seen.add(sha)
+            if obj_type == "commit":
+                info = parse_commit(sha, data)
+                stack.append(info.tree)
+                if sha not in shallow:
+                    stack.extend(info.parents)
+            elif obj_type == "tree":
+                for mode, _name, child_sha in parse_tree(data):
+                    if mode == "160000":
+                        raise GitError("unsupported_submodule", _name)
+                    stack.append(child_sha)
+        return seen
+
+    def pack_for_push(self, new_sha: str, old_sha: str) -> tuple[bytes, int]:
+        if not _SHA_RE.fullmatch(new_sha) or not _SHA_RE.fullmatch(old_sha):
+            raise GitError("invalid_ref")
+        if old_sha == new_sha:
+            raise GitError("nothing_to_push")
+        if not self.has_object(new_sha):
+            raise GitError("missing_object_for_push", new_sha[:8])
+        exclude = self._collect_reachable_objects(old_sha) if old_sha != _ZERO_SHA else set()
+        include = self._collect_reachable_objects(new_sha, exclude=exclude)
+        if not include:
+            raise GitError("nothing_to_push")
+        objects: list[tuple[str, bytes]] = []
+        for sha in sorted(include):
+            obj_type, data = self.read_object(sha)
+            objects.append((obj_type, data))
+        return build_pack(objects), len(objects)
 
     def status(self) -> dict[str, Any]:
         _, head_sha = self.head_state()

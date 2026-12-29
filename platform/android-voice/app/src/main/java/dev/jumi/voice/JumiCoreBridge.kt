@@ -1176,6 +1176,20 @@ class JumiCoreBridge(private val context: Context) {
         val pacingState: String = "",
         val stateText: String = "",
         val historyJson: String = "",
+        val previewId: String = "",
+        val remote: String = "",
+        val remoteSha: String = "",
+        val aheadJson: String = "",
+        val aheadCount: Int = 0,
+        val behindCount: Int = 0,
+        val commitSha: String = "",
+        val lastCommitSha: String = "",
+        val lastResult: String = "",
+        val messageSuggestion: String = "",
+        val blockedFilesJson: String = "",
+        val selectedPathsJson: String = "",
+        val verified: Boolean = false,
+        val stage: String = "",
     )
 
     interface PocketTransport {
@@ -1222,6 +1236,25 @@ class JumiCoreBridge(private val context: Context) {
             PocketReply(ok = false, reason = "unavailable")
         fun pocketTestControl(workspaceId: String, action: String, jobId: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitState(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitCommitPreview(workspaceId: String, selectedPathsJson: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitCommit(
+            workspaceId: String,
+            message: String,
+            selectedPathsJson: String,
+            previewId: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitPushPreview(workspaceId: String, branch: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitPush(
+            workspaceId: String,
+            branch: String,
+            previewId: String,
+            userConfirmedNetwork: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
     }
 
     data class CopilotWireReply(
@@ -1439,6 +1472,20 @@ internal object WireReplyParsers {
             pacingState = map["pacing_state"]?.toString().orEmpty(),
             stateText = map["state_text"]?.toString().orEmpty(),
             historyJson = map["history_json"]?.toString().orEmpty(),
+            previewId = map["preview_id"]?.toString().orEmpty(),
+            remote = map["remote"]?.toString().orEmpty(),
+            remoteSha = map["remote_sha"]?.toString().orEmpty(),
+            aheadJson = map["ahead_json"]?.toString().orEmpty(),
+            aheadCount = map["ahead_count"]?.toString()?.toIntOrNull() ?: 0,
+            behindCount = map["behind_count"]?.toString()?.toIntOrNull() ?: 0,
+            commitSha = map["commit_sha"]?.toString().orEmpty(),
+            lastCommitSha = map["last_commit_sha"]?.toString().orEmpty(),
+            lastResult = map["last_result"]?.toString().orEmpty(),
+            messageSuggestion = map["message_suggestion"]?.toString().orEmpty(),
+            blockedFilesJson = map["blocked_files_json"]?.toString().orEmpty(),
+            selectedPathsJson = map["selected_paths_json"]?.toString().orEmpty(),
+            verified = truthy(map["verified"]),
+            stage = map["stage"]?.toString().orEmpty(),
         )
 
     fun copilot(map: Map<String, Any?>): JumiCoreBridge.CopilotWireReply =
