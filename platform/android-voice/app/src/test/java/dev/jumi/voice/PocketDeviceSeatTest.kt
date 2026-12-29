@@ -97,7 +97,7 @@ object PocketDeviceSeatTest {
             listOf("app/a.py" to "--- a\n+++ b\n+one\n-old", "app/b.py" to "+++ b\n+two")
         )
         val summary = PocketChangeSet.summary(changes)
-        check("change set totals", summary.startsWith("Change set: 2 files (+3 -1)"))
+        check("change set totals", summary.startsWith("Change set: 2 files (+2 -1)"))
         check("change set lists files", summary.contains("app/a.py  +1 -1") && summary.contains("app/b.py  +1 -0"))
         check("single-file label", PocketChangeSet.summary(listOf(PocketChangeSet.FileChange("a.py", 1, 0)))
             .startsWith("Change set: 1 file (+1 -0)"))
