@@ -1867,6 +1867,18 @@ class PocketRuntimeService:
                 egress_detail=detail,
             )
         except GitError as exc:
+            if exc.code == "push_rejected":
+                repo.clear_checkpoint("push_tx")
+                try:
+                    check = client.fetch_receive_advertisement(
+                        url, credential=credential, workspace_id=workspace_id, egress_detail=detail
+                    )
+                    remote_now = str(check.refs.get(ref_name) or "")
+                except GitError:
+                    remote_now = ""
+                if remote_now and remote_now != remote_sha:
+                    raise GitError("non_fast_forward") from exc
+                raise
             if exc.code not in uncertain_codes:
                 repo.clear_checkpoint("push_tx")
                 raise

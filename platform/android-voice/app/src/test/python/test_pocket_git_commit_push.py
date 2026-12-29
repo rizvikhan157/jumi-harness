@@ -522,7 +522,7 @@ class TestPushFlow(GitFlowBase):
             self.svc.git_push(
                 self.wid, "main", preview["preview_id"], user_confirmed=True, user_confirmed_network=True
             )
-        self.assertEqual(ctx.exception.code, "non_fast_forward")
+        self.assertEqual(ctx.exception.code, "non_fast_forward", str(ctx.exception))
         self.assertEqual(self.transport.receive_posts, 1)
         self.assertEqual(self.remote_head(), advanced[0])
         self.assertEqual(_git(["rev-parse", "HEAD"], self.ws).strip(), commit_sha)

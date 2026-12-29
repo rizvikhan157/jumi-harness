@@ -637,6 +637,7 @@ def build_pack(objects: list[tuple[str, bytes]]) -> bytes:
 
 
 def parse_receive_pack_response(body: bytes, *, ref_name: str, sideband: bool) -> dict[str, Any]:
+    progress = bytearray()
     if sideband:
         reader = PktReader(body)
         inner = bytearray()
@@ -651,9 +652,11 @@ def parse_receive_pack_response(body: bytes, *, ref_name: str, sideband: bool) -
             if channel == b"\x01":
                 inner += payload
             elif channel == b"\x02":
+                progress += payload
                 continue
             elif channel == b"\x03":
                 remote_error = True
+                progress += payload
                 continue
         if remote_error and not inner:
             raise GitError("push_remote_error")
@@ -662,6 +665,7 @@ def parse_receive_pack_response(body: bytes, *, ref_name: str, sideband: bool) -
         status_body = body
     if not status_body:
         raise GitError("push_no_status")
+    hint = progress.decode("utf-8", errors="replace").lower()
     status_reader = PktReader(status_body)
     unpack = ""
     refs: dict[str, str] = {}
@@ -687,13 +691,22 @@ def parse_receive_pack_response(body: bytes, *, ref_name: str, sideband: bool) -
     if result is None:
         raise GitError("push_no_status")
     if result != "ok":
-        lowered = result.lower()
-        if (
-            "non-fast-forward" in lowered
-            or "fetch first" in lowered
-            or "stale info" in lowered
-            or "failed to update ref" in lowered
-        ):
+        lowered = (result + " " + hint).lower()
+        stale_markers = (
+            "non-fast-forward",
+            "non fast forward",
+            "fetch first",
+            "stale info",
+            "failed to update ref",
+            "cannot lock ref",
+            "but expected",
+            "failed to lock",
+            "reference already exists",
+            "already exists",
+            "out of date",
+            "stale",
+        )
+        if any(marker in lowered for marker in stale_markers):
             raise GitError("non_fast_forward")
         raise GitError("push_rejected", result[:80])
     if unpack != "ok":
