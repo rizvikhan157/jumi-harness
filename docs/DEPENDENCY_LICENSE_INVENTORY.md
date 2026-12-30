@@ -4063,3 +4063,19 @@ Silero VAD asset pin: `silero_vad.onnx.gz` 1,936,861 sha256
 `4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13` (Silero VAD
 MIT, downloaded with the pack, never bundled). Details:
 `docs/VOICE_ENTRY_AND_TINYASR.md`.
+
+---
+
+**Record — auto-managed TinyASR voice pack (2026-12-30).** Base HEAD
+`043973c14609bd5f8b848ef0616932cd3443c3a4` on
+`feat/jumi-beast-architecture`; main
+`68d56d20962467dc0152f1cf195517dfecd04fec` untouched. All new code is
+Jumi-original (`jumi_runtime/voice_pack_manager.py`, `JumiVoicePack.kt`,
+bridge + entry/assistant wiring); NO new package, wheel, crate, AAR or native
+dependency was added, THIRD_PARTY_NOTICES.md and the SBOM are unchanged. The
+existing pinned TinyASR pack/VAD sizes and SHA-256 (bn 35,834,382 /
+`acf676cd…`; en-ru-uk 33,400,935 / `5215d4e6…`; hi-mr-ur 31,845,599 /
+`5f537351…`; silero_vad.onnx 1,936,861 / `4f4fd094…`) and the extracted-size
+peak inputs (40,115,488 / 38,257,705 / 42,916,681 / 2,204,103) are reused
+unchanged - only the manual download step is replaced by the auto manager.
+Details: `docs/VOICE_ENTRY_AND_TINYASR.md`.

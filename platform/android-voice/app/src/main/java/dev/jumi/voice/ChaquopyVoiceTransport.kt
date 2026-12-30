@@ -2037,6 +2037,32 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         }
     }
 
+    /**
+     * Auto voice-pack bridge (30 Dec 2026): one call into Python's
+     * `voice_pack_auto_ensure`. Returns the flat primitive dict, or an empty
+     * map when the runtime is absent (caller shows an honest unavailable
+     * status; nothing starts the microphone without a ready pack).
+     */
+    fun voicePackEnsure(
+        language: String,
+        deviceLocale: String,
+        firstEntryConsent: Boolean,
+        nativeLibraryPresent: Boolean,
+    ): Map<String, Any?> {
+        val mod = module ?: return emptyMap()
+        return try {
+            val result = mod.callAttr(
+                "voice_pack_auto_ensure",
+                language, deviceLocale, firstEntryConsent, nativeLibraryPresent,
+            ) ?: return emptyMap()
+            val raw = result.asMap() ?: return emptyMap()
+            raw.entries.associate { it.key.toString() to it.value }
+        } catch (t: Throwable) {
+            Log.e(TAG, "python voice-pack call failed", t)
+            emptyMap()
+        }
+    }
+
     override fun hubExecute(text: String, workspaceId: String): JumiCoreBridge.HubReply {
         val mod = module ?: return JumiCoreBridge.HubReply(ok = false, reason = "runtime_not_loaded")
         return try {

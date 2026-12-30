@@ -56,6 +56,7 @@ class JumiVoiceEntryActivity : AppCompatActivity() {
     @Volatile private var pendingToken: String? = null
     @Volatile private var capturing = false
     @Volatile private var pipRequested = false
+    @Volatile private var startingEntryPack = true
     private var record: AudioRecord? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,9 +77,48 @@ class JumiVoiceEntryActivity : AppCompatActivity() {
             showStatus(getString(R.string.voice_entry_no_mic))
             return
         }
-        JumiStateHolder.set(JumiState.LISTENING)
-        showStatus("Listening...")
-        startCapture()
+        // Auto voice pack: show "voice ready hocche..." and fetch the one
+        // needed pack in the background when missing. The mic is NOT started
+        // (and no transcript is shown) until pack + VAD + native .so verify.
+        JumiStateHolder.set(JumiState.SETTING_UP)
+        showStatus(getString(R.string.voice_preparing))
+        prepareVoicePackAndCapture()
+    }
+
+    /** Auto-triggers the one needed TinyASR pack, then starts the mic only on ready. */
+    private fun prepareVoicePackAndCapture() {
+        val language = prefs.responseLanguage
+        thread(name = "jumi-entry-pack") {
+            val state = JumiVoicePack.ensureWithRetry(
+                context = appContext,
+                language = language,
+                firstEntryConsent = true,
+                isActive = { !isFinishing && !isDestroyed && startingEntryPack },
+                onProgress = { st ->
+                    if (st.status == "blocked_storage") {
+                        showStatus(getString(R.string.voice_pack_no_storage))
+                    } else {
+                        showStatus(getString(R.string.voice_preparing))
+                    }
+                },
+            )
+            if (!startingEntryPack) return@thread
+            startingEntryPack = false
+            if (state.ready) {
+                JumiStateHolder.set(JumiState.LISTENING)
+                showStatus("Listening...")
+                startCapture()
+            } else {
+                JumiStateHolder.set(JumiState.UNAVAILABLE)
+                JumiTranscriptLog.record("voice_entry", "pack_state=${state.status} reason=${state.reason}")
+                val msg = when {
+                    state.status == "blocked_storage" -> getString(R.string.voice_pack_no_storage)
+                    state.userStatus.isNotBlank() -> state.userStatus
+                    else -> getString(R.string.voice_pack_unavailable)
+                }
+                showStatus(msg)
+            }
+        }
     }
 
     override fun onResume() {
@@ -366,6 +406,7 @@ class JumiVoiceEntryActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         capturing = false
+        startingEntryPack = false
         pendingToken = null
         try {
             record?.stop()

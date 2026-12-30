@@ -498,4 +498,7 @@
     <string name="voice_entry_mic_busy">The microphone is still in use. Please try again.</string>
     <string name="voice_entry_confirm">Confirm</string>
     <string name="voice_entry_cancel">Cancel</string>
+    <string name="voice_preparing">voice ready hocche...</string>
+    <string name="voice_pack_no_storage">voice pack er jayga nai</string>
+    <string name="voice_pack_unavailable">Voice pack is not ready. Check connection or storage and try again.</string>
 </resources>

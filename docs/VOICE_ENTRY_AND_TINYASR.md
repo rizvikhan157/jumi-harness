@@ -97,6 +97,49 @@ Quick Settings tile / assistant entry / light PiP activity
   `language_pack_not_allowed`.
 - No network ASR fallback, no cloud speech service.
 
+## Auto-managed voice pack (30 Dec 2026)
+
+No manual download page/button: first launch, first tile tap or assistant
+entry calls `android_bridge.voice_pack_auto_ensure` ->
+`jumi_runtime/voice_pack_manager.py` (`VoicePackAutoManager`), which reuses
+the seated `TinyAsrPackStore` (pinned commit URLs only, size + SHA-256 verify,
+atomic install) and the seated `engine_status`.
+
+- **Ready check first**: native `.so` + verified target pack + verified
+  Silero VAD -> no download, no network call, only stale temp/old-pack
+  cleanup. Missing `.so` -> `unavailable` / `tinyasr_native_library_missing`
+  with no fetch.
+- **Language**: selected language -> device locale -> last selected language
+  when bn/en/hi, otherwise `bn` (exactly one pack; one active pack at a time,
+  a switch replaces the old pack and deletes it).
+- **Consent once**: network consent is persisted when the first-entry setup
+  passes `first_entry_consent` (after microphone permission); per download no
+  prompt. Without consent -> `needs_consent`, nothing fetched/written.
+- **Single job + persistence**: process-wide lock per state file and the
+  verified-installed re-check join concurrent tile taps (the fetch runs once).
+  Job state persists atomically in `voice_pack_job.json`; a killed download
+  resumes on the next trigger, offline/failed retries use bounded backoff
+  (30 s doubling, capped 30 min), stale `.part` files are removed.
+- **Storage rule**: peak estimate = compressed pack + extracted pack
+  (measured: bn 40,115,488; en-ru-uk 38,257,705; hi-mr-ur 42,916,681 bytes) +
+  compressed/extracted VAD (2,204,103 extracted) when missing + the old pack
+  until replaced + 4 MiB margin (bn first install = 84,285,138 bytes). Free
+  space below the estimate -> no download, temp cleared, one honest status
+  line `voice pack er jayga nai` (`blocked_storage` / `low_storage`).
+- **Failure rules**: corrupt/truncated/hash mismatch -> temp removed, corrupt
+  installed file removed, the previous verified pack stays usable when one
+  exists; otherwise fail closed. `ready` is true only when the `.so`, verified
+  pack and VAD are all present.
+- **UX**: tile/PiP/assistant show `voice ready hocche...` while waiting; the
+  microphone capture starts only in the `ready` branch - no fake listening, no
+  fake transcript. Offline shows an honest status and retries with the
+  backoff wait (bounded attempts per entry); storage block shows `voice pack
+  er jayga nai`.
+- **Kotlin**: `JumiVoicePack` (device locale, ensure + bounded retry) ->
+  `ChaquopyVoiceTransport.voicePackEnsure` -> bridge; `JumiVoiceEntryActivity`
+  and `JumiVoiceInteractionSession` call `prepareVoicePackAndCapture`;
+  `TinyAsrEngine` drops stale unpacked packs of other languages.
+
 ## Honest limits
 
 - **Native `.so` is arm64-v8a only.** The host decode smoke runs on CI

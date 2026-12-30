@@ -7307,6 +7307,67 @@ def tinyasr_pack_verify(pack_id):
                 "pack_id": str(pack_id or ""), "removed": False}
 
 
+def _voice_pack_flat(res):
+    """Flat primitive-only reply for the Kotlin host (no nested objects)."""
+    return {
+        "ok": bool(res.get("ok")),
+        "ready": bool(res.get("ready")),
+        "status": str(res.get("status") or ""),
+        "reason": str(res.get("reason") or ""),
+        "pack_id": str(res.get("pack_id") or ""),
+        "language": str(res.get("language") or ""),
+        "fetched": bool(res.get("fetched")),
+        "attempts": int(res.get("attempts") or 0),
+        "next_retry_in": int(res.get("next_retry_in") or 0),
+        "required_bytes": int(res.get("required_bytes") or 0),
+        "free_bytes": int(res.get("free_bytes") or 0),
+        "previous_pack_usable": bool(res.get("previous_pack_usable")),
+        "user_status": str(res.get("user_status") or ""),
+        "engine_ready": bool(res.get("engine_ready")),
+        "engine_reason": str(res.get("engine_reason") or ""),
+        "engine_seated": bool(res.get("engine_seated")),
+        "provider": str(res.get("provider") or "tinyasr"),
+    }
+
+
+def voice_pack_auto_ensure(language="", device_locale="", first_entry_consent=False,
+                           native_library_present=True):
+    """Auto-manage the one needed TinyASR pack for tile / assistant entry.
+
+    Ready pack+VAD+library -> no download. Missing -> background-sized single
+    pack fetch through the seated store (pinned URLs, size+SHA-256 verify,
+    storage check, bounded retry). The host passes whether the native .so
+    loaded; the manager never trusts a caller for pack readiness.
+    """
+    try:
+        hub = _ensure_hub()
+        mgr = hub.voice_pack_manager
+        mgr.set_native_library_present(_bool_arg(native_library_present))
+        res = mgr.trigger(
+            language=str(language or ""),
+            device_locale=str(device_locale or ""),
+            first_entry_consent=_bool_arg(first_entry_consent),
+        )
+        return _voice_pack_flat(res)
+    except Exception as exc:  # noqa: BLE001 - boundary never raises into Kotlin
+        return _voice_pack_flat({
+            "ok": False, "ready": False, "status": "failed",
+            "reason": type(exc).__name__, "user_status": "Voice pack setup failed.",
+        })
+
+
+def voice_pack_auto_status():
+    """Read-only snapshot of the auto voice-pack job (no fetch, no network)."""
+    try:
+        res = _ensure_hub().voice_pack_manager.status()
+        return _voice_pack_flat(res)
+    except Exception as exc:  # noqa: BLE001
+        return _voice_pack_flat({
+            "ok": False, "ready": False, "status": "failed",
+            "reason": type(exc).__name__, "user_status": "Voice pack status unavailable.",
+        })
+
+
 def _hub_latest_workspace_id(hub):
     try:
         rows = [w for w in hub.copilot.list_workspaces()

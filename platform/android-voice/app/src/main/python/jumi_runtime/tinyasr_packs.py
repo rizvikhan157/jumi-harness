@@ -64,6 +64,8 @@ class PackSpec:
     sha256: str
     label: str
     pack_languages: tuple[str, ...]
+    #: Measured decompressed .tzf size (peak-storage estimate input).
+    extracted_bytes: int = 0
 
     @property
     def url(self) -> str:
@@ -80,6 +82,7 @@ class VadSpec:
     file: str
     size_bytes: int
     sha256: str
+    extracted_bytes: int = 0
 
     @property
     def url(self) -> str:
@@ -99,6 +102,7 @@ PACKS: dict[str, PackSpec] = {
         sha256="acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791",
         label="Bengali",
         pack_languages=("bn",),
+        extracted_bytes=40_115_488,
     ),
     "en": PackSpec(
         lang="en",
@@ -107,6 +111,7 @@ PACKS: dict[str, PackSpec] = {
         sha256="5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
         label="English",
         pack_languages=("en", "ru", "uk"),
+        extracted_bytes=38_257_705,
     ),
     "hi": PackSpec(
         lang="hi",
@@ -115,6 +120,7 @@ PACKS: dict[str, PackSpec] = {
         sha256="5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840",
         label="Hindi",
         pack_languages=("hi", "mr", "ur"),
+        extracted_bytes=42_916_681,
     ),
 }
 
@@ -122,6 +128,7 @@ VAD_ASSET = VadSpec(
     file="silero_vad.onnx.gz",
     size_bytes=1_936_861,
     sha256="4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+    extracted_bytes=2_204_103,
 )
 
 #: Locked language scope - only these three pack ids can ever be selected.
@@ -269,6 +276,10 @@ class TinyAsrPackStore:
     @property
     def vad_asset(self) -> VadSpec:
         return VAD_ASSET
+
+    @property
+    def root(self) -> Path:
+        return self._root
 
     # -- verification --------------------------------------------------------
 
@@ -522,6 +533,26 @@ class TinyAsrPackStore:
             self._active = ""
         return {"ok": True, "reason": "ok", "removed": True}
 
+    def cleanup_temp(self) -> list[str]:
+        """Delete leftover ``*.part`` files from interrupted downloads."""
+        removed: list[str] = []
+        if not self._root.is_dir():
+            return removed
+        try:
+            for child in sorted(self._root.iterdir()):
+                if child.is_file() and child.name.endswith(".part"):
+                    try:
+                        child.unlink()
+                        removed.append(child.name)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return removed
+
+    def installed_pack_ids(self) -> list[str]:
+        return [p for p in SUPPORTED_PACK_IDS if self.state(p) == "verified"]
+
     def status(self, *, native_library_present: bool = True) -> dict[str, Any]:
         packs: dict[str, dict[str, Any]] = {}
         for pack_id in SUPPORTED_PACK_IDS:
@@ -532,6 +563,7 @@ class TinyAsrPackStore:
                 "label": spec.label,
                 "file": spec.file,
                 "size_bytes": spec.size_bytes,
+                "extracted_bytes": spec.extracted_bytes,
                 "sha256": spec.sha256,
                 "source_url": spec.url,
                 "state": state,
@@ -552,6 +584,7 @@ class TinyAsrPackStore:
             "vad": {
                 "file": VAD_ASSET.file,
                 "size_bytes": VAD_ASSET.size_bytes,
+                "extracted_bytes": VAD_ASSET.extracted_bytes,
                 "sha256": VAD_ASSET.sha256,
                 "state": self.vad_state(),
                 "installed": self.vad_state() == "verified",

@@ -218,9 +218,15 @@ class JumiHub:
             permissions=initial_permissions,
         )
         # TinyASR offline packs: download-on-demand, verified; never bundled.
+        # Auto-managed: first launch / tile / assistant entry fetches the one
+        # needed pack in the background; no manual download page.
         from ..tinyasr_packs import TinyAsrPackStore
+        from ..voice_pack_manager import VoicePackAutoManager
 
         self.voice_packs = TinyAsrPackStore(self.root / "tinyasr_packs")
+        self.voice_pack_manager = VoicePackAutoManager(
+            self.voice_packs, self.root / "voice_pack_job.json"
+        )
         self.copilot = CopilotLiveManager(
             self.root / "copilot_state.json",
             app_private_root=self.root,

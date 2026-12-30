@@ -177,6 +177,47 @@ object TinyAsrSeatTest {
         check("CI keeps packs out of the repo (temp download + hash check)",
             workflow.contains("RUNNER_TEMP") && workflow.contains("sha256sum -c"))
 
+        // --- auto-managed voice pack (30 Dec 2026, no manual download) ----
+        val pack = read("app/src/main/java/dev/jumi/voice/JumiVoicePack.kt") ?: ""
+        check("JumiVoicePack calls the auto ensure bridge with device locale",
+            pack.contains("voicePackEnsure") && pack.contains("deviceLocale") &&
+                pack.contains("voice_pack_auto_ensure") == false)
+        check("JumiVoicePack retries only offline/failed with bounded attempts",
+            pack.contains("ensureWithRetry") && pack.contains("\"offline\", \"failed\"") &&
+                pack.contains("maxAttempts"))
+        check("JumiVoicePack never claims ready on empty runtime reply",
+            pack.contains("runtime_unavailable") && pack.contains("ready = bool(\"ready\")"))
+        val transportKt = read("app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt") ?: ""
+        check("transport exposes voicePackEnsure -> voice_pack_auto_ensure",
+            transportKt.contains("fun voicePackEnsure") &&
+                transportKt.contains("voice_pack_auto_ensure"))
+        check("strings carry the honest preparing + storage status lines",
+            (read("app/src/main/res/values/strings.xml") ?: "").contains("voice ready hocche...") &&
+                (read("app/src/main/res/values/strings.xml") ?: "").contains("voice pack er jayga nai"))
+        check("entry activity ensures the pack before any mic capture",
+            entry.contains("prepareVoicePackAndCapture") && entry.contains("voice_preparing") &&
+                entry.contains("voice_pack_no_storage") &&
+                entry.contains("if (state.ready) {"))
+        check("assistant session ensures the pack before any mic capture",
+            session.contains("prepareVoicePackAndCapture") && session.contains("voice_preparing") &&
+                session.contains("if (state.ready) {"))
+        check("entry activity can cancel a pending pack wait on destroy",
+            entry.contains("startingEntryPack = false"))
+        check("engine drops stale unpacked packs when switching language",
+            engine.contains("Exactly one unpacked pack at a time"))
+        val manager = read("app/src/main/python/jumi_runtime/voice_pack_manager.py") ?: ""
+        check("auto manager enforces one-active-pack, storage text and consent",
+            manager.contains("def _delete_other_packs") &&
+                manager.contains("voice pack er jayga nai") &&
+                manager.contains("network_consent_missing") &&
+                manager.contains("blocked_storage") &&
+                manager.contains("next_retry_at"))
+        check("auto manager only uses pinned URLs (no http literal)",
+            !manager.contains("http://") && !manager.contains("https://"))
+        check("bridge exposes voice_pack_auto_ensure + voice_pack_auto_status",
+            androidBridge.contains("def voice_pack_auto_ensure(") &&
+                androidBridge.contains("def voice_pack_auto_status("))
+
         println("tinyasr seat: passed=$passed failed=$failed")
         if (failed > 0) {
             kotlin.system.exitProcess(1)

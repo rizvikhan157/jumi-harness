@@ -65,6 +65,7 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
     @Volatile private var pendingToken: String? = null
     private var record: AudioRecord? = null
     @Volatile private var capturing = false
+    @Volatile private var sessionAlive = false
     private var sessionText: TextView? = null
 
     /**
@@ -94,9 +95,46 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
         super.onShow(args, showFlags)
         Log.i(TAG, "onShow flags=$showFlags")
         JumiTranscriptLog.record("session", "onShow flags=$showFlags")
-        JumiStateHolder.set(JumiState.LISTENING)
-        showSessionUi("Listening...")
-        captureCommand()
+        // Auto voice pack: show "voice ready hocche..." while the one needed
+        // pack is fetched in the background when missing. No mic capture and
+        // no fake transcript until pack + VAD + native .so verify.
+        JumiStateHolder.set(JumiState.SETTING_UP)
+        showSessionUi(getString(R.string.voice_preparing))
+        sessionAlive = true
+        prepareVoicePackAndCapture()
+    }
+
+    /** Auto-triggers the one needed TinyASR pack, then captures only on ready. */
+    private fun prepareVoicePackAndCapture() {
+        val language = prefs.responseLanguage
+        thread(name = "jumi-session-pack") {
+            val state = JumiVoicePack.ensureWithRetry(
+                context = appContext,
+                language = language,
+                firstEntryConsent = true,
+                isActive = { sessionAlive },
+                onProgress = { st ->
+                    if (st.status == "blocked_storage") {
+                        updateSessionUi(getString(R.string.voice_pack_no_storage))
+                    } else {
+                        updateSessionUi(getString(R.string.voice_preparing))
+                    }
+                },
+            )
+            if (!sessionAlive) return@thread
+            if (state.ready) {
+                JumiStateHolder.set(JumiState.LISTENING)
+                updateSessionUi("Listening...")
+                captureCommand()
+            } else {
+                val msg = when {
+                    state.status == "blocked_storage" -> getString(R.string.voice_pack_no_storage)
+                    state.userStatus.isNotBlank() -> state.userStatus
+                    else -> getString(R.string.voice_pack_unavailable)
+                }
+                fail(msg)
+            }
+        }
     }
 
     /** Small on-screen surface so the user can see the pipeline working. */
@@ -425,6 +463,7 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
     }
 
     override fun onHide() {
+        sessionAlive = false
         capturing = false
         pendingToken = null
         lastTranscript = null

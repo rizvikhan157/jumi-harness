@@ -51,6 +51,16 @@ class TinyAsrEngine private constructor(private val context: Context) {
             return fail("tinyasr_native_library_missing")
         }
         val outDir = File(context.codeCacheDir, "tinyasr_unpacked").apply { mkdirs() }
+        // Exactly one unpacked pack at a time: drop stale .tzf files of other packs.
+        try {
+            outDir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.endsWith(".tzf") || f.name.endsWith(".tzf.part")) &&
+                    f.name != "$packId.tzf" && f.name != "$packId.tzf.part") {
+                    f.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
         val asrRaw = File(outDir, "$packId.tzf")
         val vadRaw = File(outDir, "silero_vad.onnx")
         try {
