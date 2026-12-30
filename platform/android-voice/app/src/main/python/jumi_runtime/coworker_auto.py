@@ -18,8 +18,19 @@ What it does, in the existing runtime:
         after / tarpor / তারপর) or two clauses sharing a role ->
         ``sequential`` (parts queue FIFO, one at a time);
       - independent clauses mapping to distinct roles -> ``parallel``
-        (dispatched together up to MAX_PARALLEL_AGENTS, the existing
-        bounded team default of 2, hard ceiling 4).
+        (dispatched together up to MAX_PARALLEL_AGENTS = 4, bounded by
+        the seated hidden-display cap of four; more independent lanes
+        than that run one at a time instead of dropping a part).
+  * Every parallel lane agent is bound to its OWN hidden display session
+    (``hidden_sessions.HiddenDisplayHost``): its own display id, its own
+    FIFO turn and its own metadata-only tape. The display comes from the
+    host provider (the Kotlin ``JumiPhoneSessions`` bridge in the app, a
+    test provider in tests). No provider, a refused display, an exhausted
+    pool or a display already owned by another agent fails the plan
+    closed BEFORE any task is created - parallel work never runs on the
+    main display labelled as hidden and never on another agent's display.
+    Sessions are released once the plan has nothing left queued, running
+    or paused.
   * ``CoworkerAutoCoordinator`` provisions one lane agent per required
     work type through the existing roster (``add_agent`` +
     ``set_enabled(..., confirmed_by_owner=True)`` + narrow
@@ -36,10 +47,12 @@ What it does, in the existing runtime:
   * Results merge only when executed AND postcondition-verified;
     ``summary_text`` is a consolidated plain-word answer with honest
     failures, never a fake success.
-  * Parallel dispatch needs the live roster to allow two in-flight
-    specialists while a parallel plan is active; the coordinator raises
-    the roster limit to MAX_PARALLEL_AGENTS explicitly and puts it back
-    to 1 once no parallel plan has queued/running/paused work left.
+  * Parallel dispatch needs the live roster to allow up to
+    MAX_PARALLEL_AGENTS in-flight specialists while a parallel plan is
+    active; the coordinator raises the roster limit to MAX_PARALLEL_AGENTS
+    explicitly and puts it back to 1 once no parallel plan has
+    queued/running/paused work left. Within one agent, its own sub-tasks
+    run one at a time (own FIFO turn on its own display session).
 
 Original Jumi-native stdlib code. The bounded-parallel / FIFO / merge
 shapes come from the already-seated AgentTeamService; nothing is copied
@@ -55,17 +68,28 @@ from typing import Any
 
 from .agent_roster import TASK_ROLE  # shared catalog
 from .agent_roster import _TASK_KEYWORDS as TASK_KEYWORDS
+from .hidden_sessions import (
+    MAX_HIDDEN_DISPLAYS,
+    HiddenDisplayHost,
+    is_hidden_reason,
+)
 
 STRATEGY_SINGLE = "single"
 STRATEGY_SEQUENTIAL = "sequential"
 STRATEGY_PARALLEL = "parallel"
 STRATEGIES = (STRATEGY_SINGLE, STRATEGY_SEQUENTIAL, STRATEGY_PARALLEL)
 
-#: Existing bounded team default (agent_team.DEFAULT_MAX_CONCURRENT).
-MAX_PARALLEL_AGENTS = 2
+#: Owner order (30 Dec 2026): Coworker runs 3-4 independent agents truly
+#: at the same time, each on its own hidden display session. Matches the
+#: seated Kotlin hidden-display bound (JumiPhoneCommandLimits:
+#: MAX_AGENTS_PER_COMMAND = 4, MAX_HIDDEN_DISPLAYS = 4) and the team
+#: ceiling (agent_team._MAX_CONCURRENT_CEILING = 4).
+MAX_PARALLEL_AGENTS = 4
 #: Existing per-plan task cap (agent_team_submit accepts 1..8 sub-tasks).
 MAX_PARTS = 8
 _MAX_PART_CHARS = 160
+
+HIDDEN_UNAVAILABLE = "hidden_display_unavailable"
 
 #: Every auto sub-task asks for the narrowest seated scope: a file read.
 #: The gateway still decides whether the allowlisted tool may run.
@@ -126,6 +150,11 @@ _PLAIN_REASONS: dict[str, str] = {
     "scope_error": "outside the agent's allowed scope",
     "paused": "paused",
     "cancelled": "stopped",
+    "hidden_display_unavailable": "hidden screen unavailable",
+    "hidden_display_limit_reached": "no free hidden screen",
+    "hidden_display_conflict": "hidden screen conflict",
+    "hidden_display_closed": "hidden screen closed",
+    "parallel_cap_exceeded": "too many independent parts for hidden screens",
 }
 
 
@@ -289,6 +318,17 @@ def plan_task(text: Any) -> dict[str, Any]:
             "tasks": distinct_tasks,
             "parts": parts,
         }
+    if len(distinct_roles) > min(MAX_PARALLEL_AGENTS, MAX_HIDDEN_DISPLAYS):
+        # More independent lanes than hidden displays: run them one at a
+        # time instead of dropping a part or faking extra hidden screens.
+        return {
+            "ok": True,
+            "strategy": STRATEGY_SEQUENTIAL,
+            "reason": "parallel_cap_exceeded",
+            "agent_count": len(distinct_roles),
+            "tasks": distinct_tasks,
+            "parts": parts,
+        }
     return {
         "ok": True,
         "strategy": STRATEGY_PARALLEL,
@@ -339,13 +379,28 @@ class CoworkerAutoCoordinator:
         *,
         team_parallel: Any,
         team_sequential: Any,
+        hidden_host: HiddenDisplayHost | None = None,
     ) -> None:
         self._roster = roster
         self._team_parallel = team_parallel
         self._team_sequential = team_sequential
+        # One hidden display session per parallel lane agent. A host with
+        # no attached provider fails closed: parallel work never silently
+        # runs on the main display labelled as hidden.
+        self._hidden_host = (
+            hidden_host if hidden_host is not None else HiddenDisplayHost()
+        )
         self._lock = threading.RLock()
         self._plans: dict[str, dict[str, Any]] = {}
         self._raised_parallel = False
+
+    def hidden_status(self) -> dict[str, Any]:
+        return self._hidden_host.snapshot()
+
+    def session_tape(self, agent_id: Any) -> list[dict[str, Any]]:
+        """Metadata-only tape of this agent's own hidden session (never another's)."""
+        session = self._hidden_host.session_for(agent_id)
+        return session.tape_snapshot() if session is not None else []
 
     # -- lanes ---------------------------------------------------------------
 
@@ -431,17 +486,16 @@ class CoworkerAutoCoordinator:
 
     # -- roster concurrency for parallel plans -------------------------------
 
-    def _raise_parallel(self) -> None:
-        if self._raised_parallel:
-            return
+    def _raise_parallel(self, lanes: int) -> None:
+        limit = max(1, min(MAX_PARALLEL_AGENTS, int(lanes or 1)))
         try:
             current = int(self._roster.status_dict().get("max_concurrent", 1) or 1)
         except Exception:  # noqa: BLE001 - fault stays serial
             current = 1
-        if current >= MAX_PARALLEL_AGENTS:
+        if current >= limit:
             self._raised_parallel = True
             return
-        result = self._roster.set_concurrency_limit(MAX_PARALLEL_AGENTS)
+        result = self._roster.set_concurrency_limit(limit)
         if isinstance(result, dict) and result.get("ok"):
             self._raised_parallel = True
 
@@ -457,6 +511,31 @@ class CoworkerAutoCoordinator:
                     + counts.get("paused", 0)) > 0:
                 return True
         return False
+
+    def record_session_event(self, agent_id: Any, task: Any, ok: Any,
+                             reason: Any) -> None:
+        """Tape one settled sub-task on its own agent's hidden session."""
+        session = self._hidden_host.session_for(agent_id)
+        if session is not None:
+            session.record(task, ok, reason)
+
+    def _release_finished_sessions(self) -> None:
+        """Free hidden displays of parallel plans that have nothing left to run."""
+        for pid, meta in list(self._plans.items()):
+            if meta.get("strategy") != STRATEGY_PARALLEL:
+                continue
+            if meta.get("sessions_released"):
+                continue
+            status = meta["team"].plan_status(pid)
+            counts = status.get("counts") if isinstance(status, dict) else None
+            if not isinstance(counts, dict):
+                continue
+            if (counts.get("queued", 0) + counts.get("running", 0)
+                    + counts.get("paused", 0)) > 0:
+                continue
+            for agent_id in list(meta.get("agents") or []):
+                self._hidden_host.release(agent_id)
+            meta["sessions_released"] = True
 
     def _restore_serial(self) -> None:
         if not self._raised_parallel:
@@ -476,29 +555,67 @@ class CoworkerAutoCoordinator:
         strategy = plan["strategy"]
         if strategy == STRATEGY_SINGLE:
             return _flat(False, "single_agent", strategy=strategy, agent_count=1)
+        self._release_finished_sessions()
+        if strategy == STRATEGY_PARALLEL and not self._hidden_host.attached:
+            # No hidden-display host attached: never provision lanes or fake
+            # hidden parallel work on the main display.
+            return _flat(
+                False, HIDDEN_UNAVAILABLE,
+                strategy=strategy, agent_count=plan["agent_count"],
+            )
         lanes = self._ensure_lanes(plan)
         if not lanes:
             return _flat(
                 False, "lane_unavailable",
                 strategy=strategy, agent_count=plan["agent_count"],
             )
-        specs = [
-            {
-                "agent_id": lanes[part["task"]],
+        sessions: dict[str, Any] = {}
+        if strategy == STRATEGY_PARALLEL:
+            # Each lane agent needs its own hidden display session before
+            # anything is dispatched; a refused display fails the whole
+            # plan closed with zero tasks created.
+            lane_agents = list(dict.fromkeys(
+                lanes[part["task"]] for part in plan["parts"]
+            ))
+            for agent_id in lane_agents:
+                got = self._hidden_host.acquire(agent_id)
+                if not (isinstance(got, dict) and got.get("ok")):
+                    for acquired_id in sessions:
+                        self._hidden_host.release(acquired_id)
+                    reason = str((got or {}).get("reason") or "") if isinstance(got, dict) else ""
+                    return _flat(
+                        False,
+                        reason if is_hidden_reason(reason) else HIDDEN_UNAVAILABLE,
+                        strategy=strategy, agent_count=plan["agent_count"],
+                    )
+                sessions[agent_id] = got.get("session")
+        specs = []
+        for part in plan["parts"]:
+            agent_id = lanes[part["task"]]
+            spec: dict[str, Any] = {
+                "agent_id": agent_id,
                 "task": part["task"],
                 "resource": RESOURCE,
                 "capability": CAPABILITY,
                 "instruction": "",
             }
-            for part in plan["parts"]
-        ]
+            session = sessions.get(agent_id)
+            if session is not None:
+                spec["hidden_session"] = {
+                    "session_id": session.session_id,
+                    "session_tag": session.session_tag,
+                    "display_id": session.display_id,
+                }
+            specs.append(spec)
         team = (self._team_parallel if strategy == STRATEGY_PARALLEL
                 else self._team_sequential)
         pid = _PLAN_PREFIX + uuid.uuid4().hex[:12]
         if strategy == STRATEGY_PARALLEL:
-            self._raise_parallel()
+            self._raise_parallel(len(sessions))
         created = team.create_plan(pid, specs)
         if not created.get("ok"):
+            for acquired_id in sessions:
+                self._hidden_host.release(acquired_id)
             self._restore_serial()
             return _flat(
                 False, str(created.get("reason") or "failed"),
@@ -512,6 +629,7 @@ class CoworkerAutoCoordinator:
                 "team": team,
                 "agent_count": plan["agent_count"],
                 "task_ids": task_ids,
+                "agents": list(sessions.keys()),
             }
         team.start_plan(pid)
         status = team.plan_status(pid)
@@ -546,12 +664,17 @@ class CoworkerAutoCoordinator:
         queued = int(counts.get("queued", 0) or 0)
         paused = int(counts.get("paused", 0) or 0)
         lines = [_working_line(running, queued, paused)]
+        task_rows = getattr(team, "_tasks", None) or {}
         for row in rows or []:
             if not isinstance(row, dict):
                 continue
             name = str(row.get("agent_name") or row.get("agent_id") or "Agent")
+            sub = task_rows.get(row.get("task_id"))
+            binding = getattr(sub, "hidden_session", None) or {}
+            display_id = int(binding.get("display_id", -1) or -1)
+            suffix = f" - hidden display {display_id}" if display_id >= 0 else ""
             lines.append(
-                f"{name} - {row.get('task', '')} - {row.get('ui_label', '')}"
+                f"{name} - {row.get('task', '')} - {row.get('ui_label', '')}{suffix}"
             )
         self._restore_serial()
         return _flat(
@@ -614,6 +737,7 @@ class CoworkerAutoCoordinator:
                 lines.append(f"- {name} - {task}: paused")
             else:
                 lines.append(f"- {name} - {task}: {plain_reason(row.get('reason'))}")
+        self._release_finished_sessions()
         self._restore_serial()
         return _flat(
             True, "ok",

@@ -177,3 +177,54 @@ the single-agent chat path; browser `search-web` stays
 - Updated seat tests: `test_product_recovery.py`, `test_beast_slice66.py`,
   `test_beast_slice67.py`, `test_beast_slice107.py` now assert the
   absent mascot asset/token and the new top bar.
+
+## 30 Dec 2026 — 3-4 parallel agents, each on its own hidden display session
+
+Owner order: inside Coworker, 3-4 independent agents work at the same time on
+hidden screens, each with its own display session, queue and state, with no
+cross-agent leakage and no silent fallback to the main display.
+
+- `coworker_auto.MAX_PARALLEL_AGENTS` is now 4 (was 2) and matches the seated
+  Kotlin bounds (`JumiPhoneCommandLimits.MAX_AGENTS_PER_COMMAND = 4`,
+  `MAX_HIDDEN_DISPLAYS = 4`) and the team ceiling
+  (`agent_team._MAX_CONCURRENT_CEILING = 4`). A task with more than four
+  independent lanes runs `sequential` with reason `parallel_cap_exceeded`
+  instead of dropping a part.
+- New `jumi_runtime/hidden_sessions.py` (Jumi-original, stdlib): one
+  `HiddenDisplaySession` per lane agent (its own display id from the bounded
+  pool 1..4, its own FIFO turnstile, its own metadata-only tape) inside a
+  `HiddenDisplayHost` that fails closed on no provider
+  (`hidden_display_unavailable`), exhausted pool
+  (`hidden_display_limit_reached`) or a display already owned by another
+  agent (`hidden_display_conflict`). Sessions are released once the plan has
+  nothing queued/running/paused left; the tape is readable until the summary
+  releases it.
+- `CoworkerAutoCoordinator.submit` acquires a display session for every
+  lane BEFORE any task is created; a refusal fails the plan closed with zero
+  tasks and zero executor calls. Each sub-task carries its
+  `hidden_session` (session id, tag, display id) through `AgentTeamService`
+  -> `AgentRosterService.request_execution` descriptor, so the host executor
+  runs only on that agent's display.
+- `AgentTeamService` runs an agent's own sub-tasks one at a time (its own
+  FIFO turn) while distinct agents stay concurrent up to the cap; a
+  `session_guard` re-checks the agent's live session before every execution
+  and fails only that task (`hidden_display_unavailable`) if its display
+  vanished. The roster limit is raised to the plan's lane count and restored
+  to 1 when no parallel plan is in flight.
+- Kotlin: `phonecontrol/JumiHiddenDisplayProvider.kt` gives Python each
+  lane's display through the seated `JumiPhoneSessions` gate
+  (`session_start` -> `agent_display_create`, `agent_display_release` on
+  close), wired in `ChaquopyVoiceTransport.configure()` via
+  `configure_hidden_display_host`. Without it Python fails parallel plans
+  closed. `CoworkerProgress` maps the new reason tokens to plain words.
+- Bridge acts: `configure_hidden_display_host`, `coworker_hidden_status`,
+  `coworker_session_tape` (flat scalars). Progress lines append
+  `- hidden display <id>` per lane.
+- Tests: `test_coworker_hidden_parallel.py` (3 and 4 agents barrier-proven
+  concurrent on distinct display ids, per-agent tapes with no leakage,
+  dependent parts sequential and display-free, no-provider/refusal/conflict
+  fail closed with zero tasks, lost session fails only its own agent, a
+  permission block stops only the gated agent, five independent roles run
+  sequentially without dropping a part, same-agent tasks never overlap,
+  bridge + Kotlin source contracts). `test_coworker_auto_multiagent.py` pins
+  updated to the 4-lane cap; `ShellModeBarSeatTest` updated the same way.

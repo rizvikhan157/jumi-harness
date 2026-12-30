@@ -362,6 +362,11 @@ jobs:
       # the same basename in one pytest run collide on import.
       # The discovered list and count land in the log for audit.
       - name: Run Python runtime tests
+        env:
+          # proof-soho-fix live tests drive headless Chrome (shipped on the
+          # ubuntu-latest runner). With this flag a missing Chrome fails the
+          # job instead of silently skipping the BEFORE/AFTER live proof.
+          JUMI_REQUIRE_CHROME: "1"
         run: |
           set -euo pipefail
           mapfile -t TEST_FILES < <(

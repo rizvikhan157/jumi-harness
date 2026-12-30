@@ -14683,3 +14683,25 @@ The zero-mascot UI cleanup and the Coworker auto multi-agent
 planner/coordinator (`jumi_runtime/coworker_auto.py`) added no
 third-party code and no dependency — the planner is original stdlib
 Python over the seated roster, team and permission gate.
+
+## 30 Dec 2026 — proof-soho-fix / 4-way hidden parallel / fast local tools: live licence re-verification
+
+Owner order: research live on GitHub and verify the actual LICENSE at a pinned
+commit before using any candidate. Each row below was re-verified live with
+the GitHub API on 30 Dec 2026 (repo license field + the LICENSE blob at the
+pinned commit). No new third-party code was integrated in this task —
+THIRD_PARTY_NOTICES.md and the SBOM are unchanged.
+
+| Source | Canonical repo | Commit checked | License verified live | Verdict for this task |
+| --- | --- | --- | --- | --- |
+| Mika (seated hidden-display base: AgentDisplay, ScreenPort, queues) | https://github.com/wangzan101/Mika | `530dbc8b28dcad41811c4969579f4498bd8fe04b` (HEAD at check) | Apache-2.0 (`LICENSE`, `license.spdx_id=Apache-2.0`) | already seated; no new separable piece missing for 3-4 hidden displays, nothing new copied. `JumiHiddenDisplayProvider` is Jumi-original and calls the seated Jumi session layer |
+| Pinky (approval classification / stop-before-pay / on-demand lease) | https://github.com/DIYgod/pinky | `aa500f94071a7c4ee6dbfaaa5890ab64fcbf3bfc` | Apache-2.0 (`LICENSE`, `license.spdx_id=Apache-2.0`) | pattern-only, already seated as patterns in `fast_actions.py`; this task adds only Jumi-original note read-back + delete gating; zero lines copied |
+| DroidPilot (compact UI tree + redaction) | https://github.com/youichi-uda/droidpilot | `73e5b3f69bd4ed2077b358c5121941430c199925` | MIT (`LICENSE`, `license.spdx_id=MIT`) | pattern-only, already seated; no new integration |
+| Freedive (next-action preview + postcondition) | https://github.com/LarryWg/freedive | `cb670de257fc8ce84e62dd7118159d6c2af85426` | MIT (`LICENSE`, `license.spdx_id=MIT`) | pattern-only, already seated; the proof module's postcondition read-back is Jumi-original |
+| OpenDive (deterministic stop / kill-switch) | https://github.com/BOT-HARI-01/opendive | `83a6d0b8f60ea847ab7febfd25c73bd1b34aee1d` | MIT (`LICENSE`, `license.spdx_id=MIT`) | pattern-only, already seated; nothing new |
+| Eta (system-tool-first fast local calling) | https://github.com/Mangi-11/Eta | `0cc7e12c35333841b7e4b3a1044923497113d9ae` (HEAD at check) | GPL-3.0 (`LICENSE` = GNU GPL v3 text) | PATTERN ONLY, zero lines copied, ever. Fast local tools stay Jumi-original (`fast_actions.py`) |
+| OpenBot-style multi-agent orchestration | https://github.com/nightly-labs/openbot | `a92dade9041b1c0992a1c01ba7ab36c3d2eba02c` | PolyForm Noncommercial 1.0.0 (`LICENSE` first line: `# PolyForm Noncommercial License 1.0.0`; GitHub reports NOASSERTION/Other) | noncommercial licence bars this product use -> rejected for copy, pattern-only (bounded queue / per-agent workspaces already re-implemented in `agent_team.py`); this task's hidden-display sessions and proof flow are Jumi-original, nothing copied |
+
+Phone-fit rejections unchanged: pieces that need root/LSPosed/desktop/Node
+runtimes stay rejected for the phone app (the Node CDP driver is desktop/CI
+tooling only; the on-device proof driver is the Android WebView class).

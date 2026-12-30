@@ -224,6 +224,7 @@ class SubTask:
     pending_result: Any = None
     attempts: int = 0
     seq: int = 0
+    hidden_session: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -243,7 +244,27 @@ class SubTask:
             "result": self.result,
             "attempts": self.attempts,
             "seq": self.seq,
+            "hidden_session": dict(self.hidden_session),
         }
+
+
+def _hidden_session_binding(raw: Any) -> dict[str, Any]:
+    """Metadata-only hidden-display binding carried on one sub-task."""
+    if not isinstance(raw, dict):
+        return {}
+    session_id = _clean(raw.get("session_id"))[:64]
+    session_tag = _clean(raw.get("session_tag"))[:96]
+    try:
+        display_id = int(raw.get("display_id"))
+    except (TypeError, ValueError):
+        return {}
+    if not session_id or display_id < 0:
+        return {}
+    return {
+        "session_id": session_id,
+        "session_tag": session_tag,
+        "display_id": display_id,
+    }
 
 
 class AgentTeamService:
@@ -258,8 +279,14 @@ class AgentTeamService:
         context_cap: int = DEFAULT_CONTEXT_CAP,
         per_agent_budget: int = DEFAULT_PER_AGENT_BUDGET,
         audit_cap: int = _AUDIT_CAP,
+        session_guard: Callable[[str], tuple[bool, str]] | None = None,
+        on_session_event: Callable[[str, str, bool, str], None] | None = None,
     ) -> None:
         self._roster = roster
+        # Optional per-agent hidden display guards (added 30 Dec 2026 for
+        # Coworker's parallel lanes). None keeps the seated behaviour.
+        self._session_guard = session_guard
+        self._on_session_event = on_session_event
         self._max_concurrent = max(
             1, min(_MAX_CONCURRENT_CEILING, int(max_concurrent))
         )
@@ -273,6 +300,7 @@ class AgentTeamService:
         self._tasks: dict[str, SubTask] = {}
         self._queue: deque[str] = deque()
         self._running: set[str] = set()
+        self._running_agents: set[str] = set()
         self._workspaces: dict[str, AgentWorkspace] = {}
         self._budgets: dict[str, IterationBudget] = {}
         self._seq = 0
@@ -396,6 +424,7 @@ class AgentTeamService:
                     capability=_clean(raw.get("capability")) or "read",
                     resource_id=_clean(raw.get("resource_id")),
                     seq=self._seq,
+                    hidden_session=_hidden_session_binding(raw.get("hidden_session")),
                 ))
             for st in built:
                 self._tasks[st.tid] = st
@@ -512,24 +541,55 @@ class AgentTeamService:
     def _dispatch(self) -> None:
         with self._lock:
             while self._queue and len(self._running) < self._max_concurrent:
-                tid = self._queue.popleft()
+                tid = self._pick_next()
+                if tid is None:
+                    return
                 task = self._tasks.get(tid)
                 if task is None or task.state != "queued":
                     continue
                 task.state = "running"
                 task.attempts += 1
                 self._running.add(tid)
+                self._running_agents.add(task.agent_id)
                 t = threading.Thread(
                     target=self._run_task, args=(tid,), daemon=True
                 )
                 t.start()
 
+    def _pick_next(self) -> str | None:
+        """Next queued task whose agent has no other running task.
+
+        Distinct agents keep global FIFO order and run concurrently up to
+        the cap; one agent's own tasks run one at a time so its hidden
+        display session never gets two turns at once (30 Dec 2026).
+        """
+        for index, tid in enumerate(self._queue):
+            task = self._tasks.get(tid)
+            if task is None or task.state != "queued":
+                del self._queue[index]
+                return tid
+            if task.agent_id in self._running_agents:
+                continue
+            del self._queue[index]
+            return tid
+        return None
+
     def _run_task(self, tid: str) -> None:
         try:
             self._execute(tid)
         finally:
+            task = self._tasks.get(tid)
             with self._lock:
                 self._running.discard(tid)
+                if task is not None:
+                    self._running_agents.discard(task.agent_id)
+            if task is not None and self._on_session_event is not None:
+                try:
+                    self._on_session_event(
+                        task.agent_id, task.tname, task.executed, task.reason
+                    )
+                except Exception:  # noqa: BLE001 - tape fault never stalls the queue
+                    pass
             self._dispatch()
 
     def _finish(self, task: SubTask, state: str, *, executed: bool,
@@ -565,6 +625,20 @@ class AgentTeamService:
                              reason="specialist_revoked")
                 self._record("execute", "denied", "specialist_revoked", agent_id)
                 return
+            if self._session_guard is not None and task.hidden_session:
+                # This task is bound to the agent's own hidden display
+                # session; if that session is gone the task fails closed
+                # and is never run on another display.
+                try:
+                    alive, _guard_reason = self._session_guard(agent_id)
+                except Exception:  # noqa: BLE001 - fault fails closed
+                    alive = False
+                if not alive:
+                    self._finish(task, "failed", executed=False, verified=False,
+                                 reason="hidden_display_unavailable")
+                    self._record("execute", "denied",
+                                 "hidden_display_unavailable", agent_id)
+                    return
             budget = self._budget_for(agent_id)
             if not budget.consume():
                 self._finish(task, "failed", executed=False, verified=False,
@@ -597,6 +671,7 @@ class AgentTeamService:
                 capability=task.capability,
                 resource_id=task.resource_id,
                 confirmed=False,
+                session=task.hidden_session or None,
             )
         except Exception:  # noqa: BLE001 - fault fails closed
             budget.refund()
@@ -909,6 +984,7 @@ class AgentTeamService:
             self._workspaces = workspaces
             self._budgets = {}
             self._running = set()
+            self._running_agents = set()
             self._queue = deque(
                 t.tid for t in sorted(tasks.values(), key=lambda x: x.seq)
                 if t.state == "queued"

@@ -419,7 +419,7 @@ def route_fast_action(text: str, kill_switch: SimpleCommandKillSwitch = None) ->
         note_content = raw[lowered.index("take a note") + len("take a note"):].strip(" :")
     elif "add note" in lowered:
         note_content = raw[lowered.index("add note") + len("add note"):].strip(" :")
-    elif "নোট" in raw:
+    elif "নোট" in raw and not any(w in raw for w in ("মুছে", "ডিলিট", "মুছ")):
         note_content = raw.split("নোট", 1)[-1].strip(" :")
     if note_content is not None:
         return ActionRoute(
@@ -430,6 +430,21 @@ def route_fast_action(text: str, kill_switch: SimpleCommandKillSwitch = None) ->
                 "text": note_content,
             },
             reason="direct_local_note",
+        )
+    # Destructive sub-action inside the local notes tool: deleting a note is
+    # never a silent fast action. It stops here and needs the owner's explicit
+    # permission (enforced in code, not in a prompt). Note *writes* above are
+    # unaffected even when their text mentions the word delete.
+    if re.search(r"\b(delete|remove|erase|clear)\b.*\bnotes?\b", lowered) or \
+            re.search(r"\bnotes?\b.*\b(delete|remove|erase)\b", lowered) or \
+            ("নোট" in raw and any(w in raw for w in ("মুছে", "ডিলিট", "মুছ"))):
+        return ActionRoute(
+            route="blocked",
+            action="notes_delete",
+            params={"destructive": True, "needs_user_permission": True},
+            requires_permission=True,
+            reason="delete_needs_user_permission",
+            pattern_source="jumi_original_eta_pattern_only",
         )
     url_match = _URL_RE.search(raw)
     if url_match:

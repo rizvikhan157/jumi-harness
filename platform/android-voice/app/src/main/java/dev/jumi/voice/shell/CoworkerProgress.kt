@@ -70,6 +70,11 @@ object CoworkerProgress {
         "scope_invalid", "scope_error" -> "outside the agent's allowed scope"
         "paused" -> "paused"
         "cancelled" -> "stopped"
+        "hidden_display_unavailable" -> "hidden screen unavailable"
+        "hidden_display_limit_reached" -> "no free hidden screen"
+        "hidden_display_conflict" -> "hidden screen conflict"
+        "hidden_display_closed" -> "hidden screen closed"
+        "parallel_cap_exceeded" -> "too many independent parts for hidden screens"
         else -> "did not finish"
     }
 }

@@ -294,8 +294,11 @@ object ShellModeBarSeatTest {
                 pyBridge.contains("def coworker_task_resume(task_id: Any) -> dict[str, Any]:") &&
                 pyBridge.contains("def coworker_task_cancel(task_id: Any) -> dict[str, Any]:") &&
                 pyBridge.contains("_COWORKER_AUTO = None"))
-        check("planner is bounded by the existing team max",
-            coworkerPy.contains("MAX_PARALLEL_AGENTS = 2") &&
+        // 30 Dec 2026: bounded by the seated hidden-display cap (4, one
+        // display session per parallel lane agent), not the old team max 2.
+        check("planner is bounded by the hidden-display cap",
+            coworkerPy.contains("MAX_PARALLEL_AGENTS = 4") &&
+                coworkerPy.contains("from .hidden_sessions import") &&
                 coworkerPy.contains("MAX_PARTS = 8") &&
                 coworkerPy.contains("STRATEGY_PARALLEL = \"parallel\"") &&
                 coworkerPy.contains("STRATEGY_SEQUENTIAL = \"sequential\"") &&

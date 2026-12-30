@@ -7,8 +7,9 @@ deterministic planner and the real coordinator over the seated roster
 gate (no mocks for the gate, scope, roster or team):
 
   * simple task -> single agent, nothing provisioned;
-  * independent-part task -> fans out in parallel within the existing
-    bounded max (2) and merges only verified results;
+  * independent-part task -> fans out in parallel within the bounded
+    max (4, each lane on its own hidden display session) and merges
+    only verified results;
   * dependent parts -> stay sequential (never concurrent);
   * same work type -> one lane, sequential (no useless agents);
   * a confirm-only tool still fails closed with needs-approval (nothing
@@ -36,6 +37,7 @@ from jumi_runtime.agent_roster import AgentRosterService  # noqa: E402
 from jumi_runtime.agent_team import AgentTeamService  # noqa: E402
 from jumi_runtime import coworker_auto  # noqa: E402
 from jumi_runtime.coworker_auto import CoworkerAutoCoordinator  # noqa: E402
+from jumi_runtime.hidden_sessions import HiddenDisplayHost  # noqa: E402
 from jumi_runtime.permission_gateway import PermissionGateway  # noqa: E402
 from jumi_runtime.specialist_scope import SpecialistScopeRegistry  # noqa: E402
 
@@ -52,7 +54,34 @@ def _wait_until(pred, timeout=5.0):
     return pred()
 
 
-def _stack(executor):
+class _FakeDisplays:
+    """Deterministic hidden-display host: one display id per lane agent."""
+
+    def __init__(self, fail_for=(), fail_reason="virtual_display_create_failed"):
+        self.calls = []
+        self.fail_for = set(fail_for)
+        self.fail_reason = fail_reason
+        self.released = []
+        self._next = 0
+        self._lock = threading.Lock()
+
+    def open(self, agent_id):
+        with self._lock:
+            self.calls.append(agent_id)
+            if agent_id in self.fail_for:
+                return {"ok": False, "reason": self.fail_reason}
+            self._next += 1
+            return {"ok": True, "display_id": self._next, "session_tag": agent_id}
+
+    def close(self, agent_id):
+        self.released.append(agent_id)
+        return {"ok": True}
+
+
+_DEFAULT_PROVIDER = object()
+
+
+def _stack(executor, provider=_DEFAULT_PROVIDER):
     gateway = PermissionGateway(OWNER)
     registry = SpecialistScopeRegistry()
     roster = AgentRosterService(
@@ -62,13 +91,25 @@ def _stack(executor):
         scope_registry=registry,
         max_concurrent=1,
     )
+    displays = None
+    if provider is _DEFAULT_PROVIDER:
+        displays = _FakeDisplays()
+        provider = displays.open
+    host = HiddenDisplayHost(
+        provider, release_provider=(displays.close if displays else None)
+    )
     coordinator = CoworkerAutoCoordinator(
         roster,
         team_parallel=AgentTeamService(
-            roster, max_concurrent=coworker_auto.MAX_PARALLEL_AGENTS
+            roster,
+            max_concurrent=coworker_auto.MAX_PARALLEL_AGENTS,
+            session_guard=host.gate,
         ),
         team_sequential=AgentTeamService(roster, max_concurrent=1),
+        hidden_host=host,
     )
+    coordinator._team_parallel._on_session_event = coordinator.record_session_event
+    coordinator.test_displays = displays
     return roster, coordinator
 
 
@@ -99,7 +140,7 @@ def test_planner_independent_parts_fan_out_within_bound():
     assert plan["strategy"] == coworker_auto.STRATEGY_PARALLEL
     assert plan["agent_count"] == 2
     assert [p["task"] for p in plan["parts"]] == ["find-photo", "search-web"]
-    assert coworker_auto.MAX_PARALLEL_AGENTS == 2
+    assert coworker_auto.MAX_PARALLEL_AGENTS == 4
 
 
 def test_planner_dependent_parts_stay_sequential():
@@ -188,6 +229,7 @@ def test_parallel_parts_really_run_together_and_merge_verified():
         status = roster.scope_status(agent["agent_id"])
         assert status["scope"]["resources"] == ["file"]
         assert status["scope"]["capabilities"] == ["read"]
+    # Raised to exactly this plan's lane count (2), never more.
     assert roster.status_dict()["max_concurrent"] == 2
 
     assert _wait_until(
@@ -394,7 +436,7 @@ def test_default_bridge_coworker_team_is_separate_from_seated_team():
         assert bridge._AGENT_ROSTER._max_concurrent == 1
         coordinator = bridge._coworker_auto()
         assert coordinator._roster is bridge._AGENT_ROSTER
-        assert coordinator._team_parallel._max_concurrent == 2
+        assert coordinator._team_parallel._max_concurrent == 4
         assert coordinator._team_sequential._max_concurrent == 1
         # A single simple sentence via the real bridge: no agents spawn.
         out = bridge.coworker_task_submit("read file notes.txt")

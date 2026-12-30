@@ -667,7 +667,8 @@ class AgentRosterService:
                           resource: Any, capability: Any = "read",
                           resource_id: Any = "", memory_scope: Any = "",
                           project_id: Any = "", confirmed: Any = False,
-                          now: float | None = None) -> dict[str, Any]:
+                          now: float | None = None,
+                          session: Any = None) -> dict[str, Any]:
         agent = self._agents.get(_clean(agent_id))
         task_clean = _clean(task).lower()
         base = {
@@ -753,6 +754,14 @@ class AgentRosterService:
             "gate_required": True,
             "gateway_reason": reason,
         }
+        if isinstance(session, dict) and session:
+            # Metadata only: the agent's own hidden display binding, so the
+            # host executor can run on this agent's display and nobody else's.
+            descriptor["hidden_session"] = {
+                "session_id": _clean(session.get("session_id"))[:64],
+                "session_tag": _clean(session.get("session_tag"))[:96],
+                "display_id": int(session.get("display_id", -1)),
+            }
         if self._executor is None:
             self._record("request_execution", "allowed_no_executor",
                          "executor_unavailable", agent["role"])

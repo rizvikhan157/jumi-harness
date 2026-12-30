@@ -356,3 +356,207 @@ def test_kotlin_wiring_hardening_contracts():
     port = (PC / "JumiScreenPort.kt").read_text(encoding="utf-8")
     assert "isStaleSnapshot(snapshotId)" in port
     assert '"stale_snapshot"' in port
+
+
+# -- Eta-pattern zero model / zero network proof + postcondition read-back ---
+
+class _SpyModel:
+    """A provider that must never be called on the matched local-tool path."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        raise AssertionError("model must not be called for a local fast action")
+
+
+class _TamperedWriter:
+    """Writer whose write() claims success but read() hands back other text."""
+
+    def __init__(self):
+        self.writes = []
+        self.reads = []
+
+    def write(self, filename, text):
+        self.writes.append((filename, text))
+        return "/notes/" + filename
+
+    def read(self, filename):
+        self.reads.append(filename)
+        return "something else entirely"
+
+    def audit(self):
+        return []
+
+
+def _fast_stack(ab, tmp_path):
+    from jumi_runtime.permission_gateway import PermissionGateway
+
+    ab.reset()
+    ab.reset_kill_switch()
+    ab.configure_fast_action_dispatcher(None)
+    gateway = PermissionGateway(ab._OWNER)
+    previous_gateway = ab._PERMISSION_GATEWAY
+    previous_opt_out = ab._GATEWAY_OPT_OUT
+    ab._PERMISSION_GATEWAY = gateway
+    ab._GATEWAY_OPT_OUT = False
+    return previous_gateway, previous_opt_out
+
+
+def _restore_fast_stack(ab, previous_gateway, previous_opt_out):
+    ab.configure_fast_action_dispatcher(None)
+    ab._PERMISSION_GATEWAY = previous_gateway
+    ab._GATEWAY_OPT_OUT = previous_opt_out
+    ab._LOCAL_NOTE_WRITER = None
+    ab._BROWSER_OPENER = None
+    ab.set_model(None)
+
+
+def test_local_tools_succeed_with_model_slot_empty_and_zero_model_calls(tmp_path):
+    import socket
+
+    from jumi_runtime import android_bridge as ab
+    from jumi_runtime.tools import LocalNoteWriter
+
+    previous_gateway, previous_opt_out = _fast_stack(ab, tmp_path)
+    original_socket = socket.socket
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("network socket opened during a local fast action")
+
+    spy = _SpyModel()
+    calls = []
+
+    def dispatcher(action, params):
+        calls.append((action, params))
+        return {"ok": True, "reason": "system_tool_verified", "verified": True}
+
+    ab._LOCAL_NOTE_WRITER = LocalNoteWriter(tmp_path / "notes")
+    ab._BROWSER_OPENER = lambda url: True
+    ab.configure_fast_action_dispatcher(dispatcher)
+    socket.socket = no_network
+    try:
+        for index, model in enumerate((None, spy)):
+            # Model slot empty AND a counting model installed: neither is used.
+            ab.set_model(model)
+            ab.reset_kill_switch()
+            commands = [
+                "battery status",
+                "set alarm 07:30",
+                "timer 5 minutes",
+                "add calendar meeting tomorrow",
+                "open wireless debugging settings",
+                "take a note: milk and eggs %d" % index,
+                "open https://example.com/docs",
+            ]
+            for command in commands:
+                reply = ab.handle(command, locked=False)
+                assert reply["status"] == "succeeded", (command, reply)
+            assert (tmp_path / "notes").is_dir()
+            note_files = list((tmp_path / "notes").glob("quick_note_*.txt"))
+            assert len(note_files) == 1 + index
+            assert sorted(f.read_text(encoding="utf-8") for f in note_files) == [
+                "milk and eggs 0", "milk and eggs 1",
+            ][: index + 1]
+        assert spy.calls == 0
+        assert [c[0] for c in calls] == ["alarm", "timer", "calendar", "settings", "alarm", "timer", "calendar", "settings"]
+        reasons = [row["reason"] for row in ab.fast_action_audit()]
+        assert "system_tool_verified" in reasons
+        assert "note_verified" in reasons
+    finally:
+        socket.socket = original_socket
+        _restore_fast_stack(ab, previous_gateway, previous_opt_out)
+
+
+def test_matched_local_action_never_constructs_the_orchestrator(tmp_path):
+    from jumi_runtime import android_bridge as ab
+
+    previous_gateway, previous_opt_out = _fast_stack(ab, tmp_path)
+    original_orchestrator = ab.Orchestrator
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Orchestrator constructed for a matched local tool")
+
+    ab.Orchestrator = forbidden
+    ab.configure_fast_action_dispatcher(lambda action, params: (True, "confirmation_ui_opened"))
+    try:
+        reply = ab.handle("set alarm 07:30", locked=False)
+        assert reply["status"] == "succeeded"
+        assert "not complete yet" in reply["spoken"]
+        # A real host that read state back is reported as verified.
+        ab.configure_fast_action_dispatcher(
+            lambda action, params: {"ok": True, "reason": "alarm_exists", "verified": True}
+        )
+        reply = ab.handle("set alarm 07:30", locked=False)
+        assert reply["status"] == "succeeded"
+        assert "verified on the device" in reply["spoken"]
+        assert ab.fast_action_audit()[-1]["reason"] == "system_tool_verified"
+    finally:
+        ab.Orchestrator = original_orchestrator
+        _restore_fast_stack(ab, previous_gateway, previous_opt_out)
+
+
+def test_note_postcondition_is_read_back_and_fails_closed_on_mismatch(tmp_path):
+    from jumi_runtime import android_bridge as ab
+
+    previous_gateway, previous_opt_out = _fast_stack(ab, tmp_path)
+    writer = _TamperedWriter()
+    ab._LOCAL_NOTE_WRITER = writer
+    try:
+        reply = ab.handle("take a note: call mama", locked=False)
+        assert reply["status"] == "blocked"
+        assert "not marked as saved" in reply["spoken"]
+        assert writer.writes and writer.reads, "write happened and read-back was attempted"
+        assert "call mama" not in reply["spoken"]
+        assert ab.fast_action_audit()[-1]["reason"] == "note_readback_unverified"
+        assert ab.fast_action_audit()[-1]["status"] == "blocked"
+    finally:
+        _restore_fast_stack(ab, previous_gateway, previous_opt_out)
+
+
+def test_destructive_note_delete_sub_action_blocks_without_permission(tmp_path):
+    from jumi_runtime import android_bridge as ab
+
+    previous_gateway, previous_opt_out = _fast_stack(ab, tmp_path)
+    writer = _TamperedWriter()
+    ab._LOCAL_NOTE_WRITER = writer
+    try:
+        route = route_fast_action("delete note quick_note_1234.txt")
+        assert route.route == "blocked"
+        assert route.action == "notes_delete"
+        assert route.reason == "delete_needs_user_permission"
+        assert route.requires_permission is True
+        assert route.params["destructive"] is True
+        blocked = ab.handle("delete note quick_note_1234.txt", locked=False)
+        assert blocked["status"] == "blocked"
+        assert "delete_needs_user_permission" in blocked["spoken"]
+        assert writer.writes == []
+        assert ab.fast_action_audit()[-1] == {
+            "action": "notes_delete",
+            "status": "blocked",
+            "reason": "delete_needs_user_permission",
+        }
+        assert route_fast_action("remove note abc").route == "blocked"
+        assert route_fast_action("নোট মুছে ফেলো").route == "blocked"
+        # Writing a note whose text merely mentions the word delete still works.
+        assert route_fast_action("take a note: delete old password list").action == "notes"
+    finally:
+        _restore_fast_stack(ab, previous_gateway, previous_opt_out)
+
+
+def test_unmatched_task_falls_back_to_the_coworker_path_unchanged():
+    from jumi_runtime import android_bridge as ab
+
+    ab.reset()
+    ab.reset_kill_switch()
+    ab.configure_fast_action_dispatcher(None)
+    before = len(ab.fast_action_audit())
+    route = route_fast_action("order a pizza")
+    assert route.route == "screen_or_model"
+    assert route.requires_screen is True
+    reply = ab.handle("order a pizza", locked=False)
+    assert set(reply.keys()) == {"spoken", "status", "pending_token"}
+    assert reply["status"] == "unknown"
+    # Nothing was recorded as a local fast action.
+    assert len(ab.fast_action_audit()) == before

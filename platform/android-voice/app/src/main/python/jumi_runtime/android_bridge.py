@@ -138,6 +138,7 @@ from .pocket_runtime.isolated_runner import (
 from .agent_team import AgentTeamService
 from . import coworker_auto as _coworker_auto_mod
 from .coworker_auto import CoworkerAutoCoordinator
+from .hidden_sessions import HiddenDisplayHost
 from .specialist_scope import SpecialistScopeRegistry
 from .iteration_budget import IterationBudget
 from .specialist_executor import SpecialistExecutor, default_orchestrator
@@ -422,20 +423,73 @@ def _agent_team() -> AgentTeamService:
 # exactly as pinned. Dropped together with the roster below.
 _COWORKER_AUTO: Any = None
 
+# Per-agent hidden display sessions for Coworker's parallel lanes. The
+# Kotlin host installs its provider through configure_hidden_display_host
+# at startup (JumiHiddenDisplayProvider -> JumiPhoneSessions). With no
+# provider attached every parallel acquire fails closed.
+_HIDDEN_HOST: HiddenDisplayHost = HiddenDisplayHost()
+
+
+class _HiddenDisplayProvider:
+    """JSON-only adapter over the Kotlin hidden-display host object."""
+
+    def __init__(self, host: Any) -> None:
+        self._host = host
+
+    def _call(self, name: str, agent_id: str) -> dict[str, Any]:
+        try:
+            raw = getattr(self._host, name)(str(agent_id))
+            value = json.loads(raw if isinstance(raw, str) else str(raw))
+            return value if isinstance(value, dict) else {"ok": False, "reason": "bad_host_reply"}
+        except Exception:  # noqa: BLE001 - host bridge errors fail closed
+            return {"ok": False, "reason": "hidden_display_unavailable"}
+
+    def __call__(self, agent_id: str) -> dict[str, Any]:
+        return self._call("openDisplay", agent_id)
+
+    def close(self, agent_id: str) -> dict[str, Any]:
+        return self._call("closeDisplay", agent_id)
+
+
+def configure_hidden_display_host(host: Any = None) -> bool:
+    """Attach the Kotlin hidden-display host for Coworker parallel lanes."""
+    global _HIDDEN_HOST, _COWORKER_AUTO
+    _COWORKER_AUTO = None
+    if host is None:
+        _HIDDEN_HOST = HiddenDisplayHost()
+        return False
+    if not callable(getattr(host, "openDisplay", None)):
+        _HIDDEN_HOST = HiddenDisplayHost()
+        return False
+    adapter = _HiddenDisplayProvider(host)
+    _HIDDEN_HOST = HiddenDisplayHost(adapter, release_provider=adapter.close)
+    return True
+
+
+def _hidden_host() -> HiddenDisplayHost:
+    return _HIDDEN_HOST
+
 
 def _coworker_auto() -> CoworkerAutoCoordinator:
     global _COWORKER_AUTO
     if _COWORKER_AUTO is None:
+        host = _hidden_host()
         _COWORKER_AUTO = CoworkerAutoCoordinator(
             _AGENT_ROSTER,
             team_parallel=AgentTeamService(
                 _AGENT_ROSTER,
                 max_concurrent=_coworker_auto_mod.MAX_PARALLEL_AGENTS,
+                session_guard=host.gate,
+                on_session_event=None,
             ),
             team_sequential=AgentTeamService(
                 _AGENT_ROSTER, max_concurrent=1
             ),
+            hidden_host=host,
         )
+        coordinator = _COWORKER_AUTO
+        # Tape each settled sub-task on its own agent's hidden session.
+        coordinator._team_parallel._on_session_event = coordinator.record_session_event
     return _COWORKER_AUTO
 
 # Slice 81: phone/chat wiring for the slice-74 session-time
@@ -3126,10 +3180,12 @@ def reset() -> None:
     per-invocation state. `set_model(None)` / `close_storage()` clear them.
     """
     global _CURRENT, _LAST, _DAILY_LEARNING, _AGENT_ROSTER, _SCOPE_REGISTRY
-    global _COWORKER_AUTO
+    global _COWORKER_AUTO, _PROOF_SERVICE
     _CURRENT = None
     _LAST = None
     _COWORKER_AUTO = None
+    _PROOF_SERVICE = None
+    _hidden_host().release_all()
     _SECURE_INPUT_BOX.reset()
     _PAIRING_SAS_VERIFIED.clear()
     _ACCESSIBILITY_LEASE.release()
@@ -5211,6 +5267,41 @@ def coworker_task_cancel(task_id: Any) -> dict[str, Any]:
             {"ok": False, "reason": "failed", "task_id": task_id})
 
 
+def coworker_hidden_status() -> dict[str, Any]:
+    """Flat, content-free view of the per-agent hidden display sessions."""
+    try:
+        snap = _hidden_host().snapshot()
+    except Exception:  # noqa: BLE001 - boundary never raises into Kotlin
+        snap = {}
+    return {
+        "ok": True,
+        "reason": "ok",
+        "attached": bool(snap.get("attached")),
+        "max_displays": int(snap.get("max_displays", 0) or 0),
+        "active_count": int(snap.get("active_count", 0) or 0),
+        "active_pairs": str(snap.get("active_pairs") or ""),
+    }
+
+
+def coworker_session_tape(agent_id: Any) -> dict[str, Any]:
+    """This agent's own metadata-only tape rows (never another agent's)."""
+    try:
+        rows = _coworker_auto().session_tape(agent_id)
+    except Exception:  # noqa: BLE001
+        rows = []
+    text = ";".join(
+        f"{row.get('op', '')}:{'ok' if row.get('ok') else 'fail'}:{row.get('reason', '')}:d{row.get('display_id', -1)}"
+        for row in rows[-16:]
+    )
+    return {
+        "ok": True,
+        "reason": "ok",
+        "agent_id": str(agent_id or "")[:96],
+        "entry_count": len(rows),
+        "tape_text": text,
+    }
+
+
 # -- slice 81: session-time learning phone wiring (host-invoked only) -------
 # Flat scalar dicts, never reachable from transcript text: handle()
 # only retains the verified record above. Confirm/consolidate are
@@ -6774,6 +6865,139 @@ def pocket_runner_support(workspace_id):
         return _hub_fail(_pocket_error_code(exc))
 
 
+# -- proof-soho-fix bridge (Codes web apps, 30 Dec 2026) --------------------
+# The 3-key wire dict is untouched: these are host-invoked surfaces only.
+# Reproduce -> show BEFORE proof -> fix through the seated plan/hunk/undo
+# flow -> show AFTER proof -> push only with user_confirmed=True. Every
+# reply is flat scalars; artifacts stay in the app-private proof folder.
+
+_PROOF_SERVICE: Any = None
+
+
+def _proof_service():
+    global _PROOF_SERVICE
+    if _PROOF_SERVICE is None:
+        from .pocket_runtime.proof import NodeChromeWebDriver, ProofService
+
+        hub = _ensure_hub()
+        _PROOF_SERVICE = ProofService(
+            hub.pocket,
+            hub.root / "pocket_proof",
+            driver_factory=(lambda: NodeChromeWebDriver()),
+        )
+    return _PROOF_SERVICE
+
+
+def configure_proof_driver(driver=None) -> bool:
+    """Attach the on-device WebView live-preview driver (or clear it)."""
+    global _PROOF_SERVICE
+    try:
+        return bool(_proof_service().configure_driver(driver))
+    except Exception:  # noqa: BLE001 - no driver = proof stays unavailable
+        _PROOF_SERVICE = None
+        return False
+
+
+def _proof_flat(out: Any) -> dict:
+    data = out if isinstance(out, dict) else {}
+    flat: dict[str, Any] = {}
+    for key, value in data.items():
+        if isinstance(value, bool):
+            flat[key] = value
+        elif isinstance(value, (str, int)):
+            flat[key] = value
+        elif value is None:
+            flat[key] = ""
+        else:
+            flat[key] = str(value)[:200]
+    return flat
+
+
+def pocket_proof_start(workspace_id, steps_json="", base_head="", instruction=""):
+    """Reproduce a web bug on the live preview and capture BEFORE proof."""
+    try:
+        raw_steps = steps_json
+        if isinstance(steps_json, str):
+            try:
+                raw_steps = json.loads(steps_json) if steps_json.strip() else []
+            except ValueError:
+                raw_steps = None  # ProofService refuses it as bad_steps
+        return _proof_flat(_proof_service().start(
+            str(workspace_id or ""),
+            raw_steps,
+            base_head=str(base_head or ""),
+            instruction=str(instruction or ""),
+        ))
+    except Exception:  # noqa: BLE001 - boundary never raises into Kotlin
+        return _proof_flat({
+            "ok": False, "reason": "failed", "task_id": "", "state": "",
+            "workspace_id": "", "before_artifacts": "", "after_artifacts": "",
+            "pushed": False,
+        })
+
+
+def pocket_proof_fix(task_id, patch_id, undo_id=""):
+    """Bind the seated applied patch + undo snapshot to the proof task."""
+    try:
+        return _proof_flat(_proof_service().record_fix(
+            str(task_id or ""), str(patch_id or ""), str(undo_id or "")))
+    except Exception:  # noqa: BLE001
+        return _proof_flat({"ok": False, "reason": "failed"})
+
+
+def pocket_proof_verify(task_id):
+    """Rerun the same steps on the patched live preview (AFTER proof)."""
+    try:
+        return _proof_flat(_proof_service().prove(str(task_id or "")))
+    except Exception:  # noqa: BLE001
+        return _proof_flat({"ok": False, "reason": "failed"})
+
+
+def pocket_proof_ship(task_id, user_confirmed):
+    """Commit + push only after the owner's explicit approval."""
+    try:
+        return _proof_flat(_proof_service().ship(
+            str(task_id or ""), user_confirmed=_bool_arg(user_confirmed)))
+    except Exception:  # noqa: BLE001
+        return _proof_flat({"ok": False, "reason": "failed"})
+
+
+def pocket_proof_undo(task_id, user_confirmed):
+    """One-tap undo through the seated hash-verified undo path."""
+    try:
+        return _proof_flat(_proof_service().undo(
+            str(task_id or ""), user_confirmed=_bool_arg(user_confirmed)))
+    except Exception:  # noqa: BLE001
+        return _proof_flat({"ok": False, "reason": "failed"})
+
+
+def pocket_proof_status(task_id=""):
+    try:
+        return _proof_flat(_proof_service().status(str(task_id or "")))
+    except Exception:  # noqa: BLE001
+        return _proof_flat({"ok": False, "reason": "failed"})
+
+
+def pocket_proof_artifact(task_id, role, as_base64=False):
+    """Read one bounded proof artifact (never a secret, never unbounded)."""
+    try:
+        data = _proof_service().artifact_bytes(str(task_id or ""), str(role or ""))
+        if data is None:
+            return {"ok": False, "reason": "artifact_not_found", "bytes": 0, "data": ""}
+        if _bool_arg(as_base64):
+            return {
+                "ok": True, "reason": "ok", "bytes": len(data),
+                "data": base64.b64encode(data).decode("ascii"),
+            }
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""
+        return {"ok": True, "reason": "ok", "bytes": len(data), "data": text}
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "reason": "artifact_not_found", "bytes": 0, "data": ""}
+
+
 def copilot_status():
     try:
         from .copilot_live.live_workspace import build_live_workspace_view
@@ -7379,6 +7603,25 @@ def _fast_action_reply(command: str, locked: bool = False) -> dict[str, Any] | N
                 "status": Status.BLOCKED.value,
                 "pending_token": None,
             }
+        # Postcondition read-back where the writer supports it: the note must
+        # read back byte-exact from the confined notes folder before success
+        # is reported. A writer without read() keeps the seated contract
+        # (LocalNoteWriter.write already re-reads and verifies its write).
+        reader = getattr(_LOCAL_NOTE_WRITER, "read", None)
+        if callable(reader):
+            try:
+                readback = reader(filename)
+            except Exception:  # noqa: BLE001 - read-back fault fails closed
+                readback = None
+            if not isinstance(readback, str) or \
+                    hashlib.sha256(readback.encode("utf-8")).hexdigest() != hashlib.sha256(
+                        note_text.encode("utf-8")).hexdigest():
+                _record_fast_action(route.action, "blocked", "note_readback_unverified")
+                return {
+                    "spoken": "Couldn't read that local note back, so it's not marked as saved.",
+                    "status": Status.BLOCKED.value,
+                    "pending_token": None,
+                }
         _record_fast_action(route.action, "succeeded", "note_verified")
         return {
             "spoken": "Saved your local note.",
@@ -7433,10 +7676,15 @@ def _fast_action_reply(command: str, locked: bool = False) -> dict[str, Any] | N
             "status": Status.BLOCKED.value,
             "pending_token": None,
         }
-    if isinstance(res, tuple) and len(res) == 2:
+    verified_flag = False
+    if isinstance(res, tuple) and len(res) == 3:
+        ok, detail, verified_flag = bool(res[0]), str(res[1]), bool(res[2])
+    elif isinstance(res, tuple) and len(res) == 2:
         ok, detail = bool(res[0]), str(res[1])
     elif isinstance(res, dict):
-        ok, detail = bool(res.get("ok")), str(res.get("reason") or "")
+        ok = bool(res.get("ok"))
+        detail = str(res.get("reason") or "")
+        verified_flag = bool(res.get("verified"))
     else:
         ok, detail = bool(res), ""
     if not ok:
@@ -7445,6 +7693,14 @@ def _fast_action_reply(command: str, locked: bool = False) -> dict[str, Any] | N
         return {
             "spoken": f"Couldn't run {route.action}: {reason}.",
             "status": Status.BLOCKED.value,
+            "pending_token": None,
+        }
+    if verified_flag:
+        # The host read real state back and confirmed the change exists.
+        _record_fast_action(route.action, "succeeded", "system_tool_verified")
+        return {
+            "spoken": f"Done. The {route.action} was verified on the device.",
+            "status": Status.SUCCEEDED.value,
             "pending_token": None,
         }
     if detail == "confirmation_ui_opened":

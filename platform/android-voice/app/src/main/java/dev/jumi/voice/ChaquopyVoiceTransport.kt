@@ -191,6 +191,35 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         } catch (t: Throwable) {
             Log.w(TAG, "Android fast-action dispatcher unavailable; actions stay blocked", t)
         }
+        // Coworker parallel lanes: each lane agent gets its own hidden display
+        // session through the seated JumiPhoneSessions gate. Without this
+        // host Python fails every parallel plan closed (no main-display fake).
+        try {
+            val attached = mod.callAttr(
+                "configure_hidden_display_host",
+                dev.jumi.voice.phonecontrol.JumiHiddenDisplayProvider(),
+            )
+            if (!attached.toString().equals("true", ignoreCase = true)) {
+                Log.w(TAG, "Hidden-display host was not accepted; parallel lanes stay closed")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hidden-display host unavailable; parallel lanes stay closed", t)
+        }
+        // proof-soho-fix: on-device live-preview driver (WebView on 127.0.0.1,
+        // network blocked). Without it Python fails closed as proof-unavailable.
+        try {
+            dev.jumi.voice.pocketruntime.PocketProofWebDriver.appContextHolder =
+                context.applicationContext
+            val attached = mod.callAttr(
+                "configure_proof_driver",
+                dev.jumi.voice.pocketruntime.PocketProofWebDriver(),
+            )
+            if (!attached.toString().equals("true", ignoreCase = true)) {
+                Log.w(TAG, "Proof preview driver was not accepted; proof stays unavailable")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Proof preview driver unavailable; proof stays unavailable", t)
+        }
         // Isolated runner boundary: Python never runs untrusted project tests in
         // this process. It routes through PocketIsolatedRunnerClient to the
         // android:isolatedProcess=true service (unique isolated UID, no
