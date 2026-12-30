@@ -99,7 +99,7 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
         // pack is fetched in the background when missing. No mic capture and
         // no fake transcript until pack + VAD + native .so verify.
         JumiStateHolder.set(JumiState.SETTING_UP)
-        showSessionUi(getString(R.string.voice_preparing))
+        showSessionUi(appContext.getString(R.string.voice_preparing))
         sessionAlive = true
         prepareVoicePackAndCapture()
     }
@@ -115,9 +115,9 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
                 isActive = { sessionAlive },
                 onProgress = { st ->
                     if (st.status == "blocked_storage") {
-                        updateSessionUi(getString(R.string.voice_pack_no_storage))
+                        updateSessionUi(appContext.getString(R.string.voice_pack_no_storage))
                     } else {
-                        updateSessionUi(getString(R.string.voice_preparing))
+                        updateSessionUi(appContext.getString(R.string.voice_preparing))
                     }
                 },
             )
@@ -128,9 +128,9 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
                 captureCommand()
             } else {
                 val msg = when {
-                    state.status == "blocked_storage" -> getString(R.string.voice_pack_no_storage)
+                    state.status == "blocked_storage" -> appContext.getString(R.string.voice_pack_no_storage)
                     state.userStatus.isNotBlank() -> state.userStatus
-                    else -> getString(R.string.voice_pack_unavailable)
+                    else -> appContext.getString(R.string.voice_pack_unavailable)
                 }
                 fail(msg)
             }
