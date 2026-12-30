@@ -1019,17 +1019,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // This screen is the Coworker surface: keep the pill and the
-        // remembered choice in sync (e.g. returning with Back from Codes).
-        if (JumiModeBarView.savedMode(this) != JumiMode.COWORKER) {
-            JumiModeBarView.remember(this, JumiMode.COWORKER)
-        }
-        currentMode = JumiMode.COWORKER
-        modeBar?.show(JumiMode.COWORKER)
-    }
-
     private fun maybeRequestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -6888,6 +6877,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshSecureInputSheet()
+        // Coworker | Codes shell: this screen is the Coworker surface, so
+        // keep the pill and the remembered choice in sync (e.g. returning
+        // with Back from Codes lands here and remembers Coworker).
+        if (JumiModeBarView.savedMode(this) != JumiMode.COWORKER) {
+            JumiModeBarView.remember(this, JumiMode.COWORKER)
+        }
+        currentMode = JumiMode.COWORKER
+        modeBar?.show(JumiMode.COWORKER)
     }
 
     override fun onBackPressed() {
