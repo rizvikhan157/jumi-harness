@@ -85,6 +85,7 @@ from .plugins import PluginManager
 from .router import JumiRouter, RouteDecision, RouteIntent
 from .shadow_mode import ShadowMode
 from .skill_manifest import SkillDecision, SkillManifestGate
+from .skill_bundles import SkillBundleLibrary
 from .observability import RingBufferSink, Tracer
 from .providers import ProviderRegistry, UnconfiguredProvider
 from .security import (
@@ -157,6 +158,7 @@ class Orchestrator:
         personal_rule_store: Any = None,
         plugin_store_path: Any = None,
         hardware_bridge: Any = None,
+        skill_store_path: Any = None,
     ) -> None:
         self.owner = owner
         self.notes = notes or NoteStore()
@@ -340,6 +342,17 @@ class Orchestrator:
             store_path=plugin_store_path,
             runner=self,
         )
+        # Harness skills (bundled SKILL.md bundles + catalog installs) share
+        # this same registry and allowlist: only bundles that declare
+        # `allowed-tools` register a Skill here, and the manifest gate still
+        # judges every call. The prompt gets name + description only; the
+        # full body loads on match through this library.
+        self.skill_store_path = skill_store_path
+        self.harness_skills = SkillBundleLibrary(
+            store_path=skill_store_path,
+            registry=self.skills,
+            allowed_tools=self.registry.names(),
+        )
 
         self.providers = ProviderRegistry()
         if provider is not None:
@@ -505,6 +518,11 @@ class Orchestrator:
             if vault_text:
                 block = f"Known notes:\n{vault_text}"
                 context = f"{context}\n\n{block}" if context else block
+        # Harness skills: name + description only at start (lazy load).
+        # A disabled skill is absent here and never matched or loaded.
+        skills_block = self.harness_skills.prompt_block()
+        if skills_block:
+            context = f"{context}\n\n{skills_block}" if context else skills_block
         prompt = f"{context}\n\nUser: {text}" if context else text
         tools = self.registry.describe()
         verified_tool = ""
@@ -2007,6 +2025,13 @@ class Orchestrator:
 
     def plugins_status(self) -> dict[str, Any]:
         return self.plugins.status()
+
+    def harness_skills_status(self) -> dict[str, Any]:
+        return self.harness_skills.status()
+
+    def harness_skills_prompt(self) -> str:
+        """Name + description of enabled skills only; bodies load on match."""
+        return self.harness_skills.prompt_block()
 
     def _remember(self, text: str) -> None:
         self.memory.remember(self.owner, text, source="turn")

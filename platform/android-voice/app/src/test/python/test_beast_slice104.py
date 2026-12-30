@@ -88,8 +88,8 @@ from jumi_runtime.secure_input import (  # noqa: E402
 )
 
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
-NOTICES_SHA256 = "cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0"
-NOTICES_BYTES = 353397
+NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
+NOTICES_BYTES = 369159
 
 
 def _root():

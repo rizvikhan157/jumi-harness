@@ -47,8 +47,8 @@ ORT_PIN = "13c2f68d48ef6df293a54e16dee0622545dbfdd5"
 # Audit-only slice: notices guard stays at slice-35 state.
 # Slice 40 supersedes that guard with the 25-entry pip-companion state; that guard only.
 # Slice 44 supersedes notices (llama.cpp MIT Appendix 2): new size/hash.
-NOTICES_SHA256 = "cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0"
-NOTICES_BYTES = 353397
+NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
+NOTICES_BYTES = 369159
 
 
 def _root():

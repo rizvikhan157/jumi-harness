@@ -75,6 +75,13 @@ _REASON_SECRET = "proof_artifact_secret_refused"
 _REASON_NOT_REPRODUCED = "bug_not_reproduced"
 _REASON_NOT_VERIFIED = "fix_not_verified_in_live_preview"
 _REASON_NOT_APPROVED = "explicit_push_approval_required"
+# Verify Before Done (bundled harness skill): a completion claim needs fresh
+# evidence. Enforced over this same proof flow - not a second verifier.
+_REASON_NO_FRESH_EVIDENCE = "completion_without_fresh_evidence"
+_DONE_STATES = ("proven", "pushed")
+_EVIDENCE_KINDS = ("test", "build", "preview_proof", "lint", "typecheck")
+_EVIDENCE_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_MAX_EVIDENCE_ROWS = 8
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -669,6 +676,78 @@ class ProofService:
                 return self._flat(task, ok=False, reason=_REASON_NOT_VERIFIED)
             task["state"] = "proven"
             return self._flat(task, ok=True, reason="ok")
+
+    def claim_done(self, task_id: Any, *, evidence: Any = None) -> dict[str, Any]:
+        """Verify-Before-Done gate over the existing proof state.
+
+        A completion claim is allowed only when this task already holds fresh
+        evidence: the live-preview AFTER proof passed on the patched tree
+        (state ``proven`` or ``pushed``) with an intact artifact manifest and
+        no workspace drift. When caller-supplied evidence rows are given they
+        must each be fresh: kind test/build/preview_proof/lint/typecheck,
+        exit_code 0, a real output digest, and a timestamp at or after the
+        task was created. A refused claim changes nothing.
+        """
+        with self._lock:
+            task = self._tasks.get(str(task_id or "").strip())
+            if task is None:
+                return self._flat(None, ok=False, reason="proof_not_found",
+                                  extra={"claim_allowed": False})
+
+            def refuse(reason: str, detail: str = "") -> dict[str, Any]:
+                extra: dict[str, Any] = {"claim_allowed": False}
+                if detail:
+                    extra["detail"] = detail
+                return self._flat(task, ok=False, reason=reason, extra=extra)
+
+            if task["state"] not in _DONE_STATES:
+                return refuse(_REASON_NO_FRESH_EVIDENCE, "proof_not_proven")
+            if not self._artifacts_intact(task):
+                task["state"] = "refused"
+                return refuse(_REASON_TAMPER)
+            if self._drifted(task):
+                return refuse(_REASON_DRIFT)
+            if evidence is not None:
+                if not isinstance(evidence, (list, tuple)) or not evidence:
+                    return refuse(_REASON_NO_FRESH_EVIDENCE, "evidence_empty")
+                if len(evidence) > _MAX_EVIDENCE_ROWS:
+                    return refuse(_REASON_NO_FRESH_EVIDENCE, "too_many_evidence_rows")
+                created = float(task.get("created_ts") or 0.0)
+                for row in evidence:
+                    if not isinstance(row, dict):
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "bad_evidence_row")
+                    kind = str(row.get("kind") or "").strip().lower()
+                    command = row.get("command")
+                    exit_code = row.get("exit_code")
+                    digest = row.get("output_sha256")
+                    observed = row.get("at")
+                    if kind not in _EVIDENCE_KINDS:
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "bad_evidence_kind")
+                    if (not isinstance(command, str) or not command.strip()
+                            or len(command) > 200
+                            or any(ord(c) < 32 for c in command)):
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "bad_evidence_command")
+                    if isinstance(exit_code, bool) or not isinstance(exit_code, int) \
+                            or exit_code != 0:
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "evidence_failed")
+                    if not isinstance(digest, str) \
+                            or not _EVIDENCE_SHA_RE.match(digest.strip().lower()):
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "missing_output_digest")
+                    if isinstance(observed, bool) or not isinstance(observed, (int, float)):
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "evidence_not_timestamped")
+                    if float(observed) < created:
+                        return refuse(_REASON_NO_FRESH_EVIDENCE, "evidence_stale")
+            return self._flat(
+                task, ok=True, reason="ok",
+                extra={
+                    "claim_allowed": True,
+                    "evidence": ["preview_proof"],
+                    "wording": (
+                        "Verified: AFTER proof passed on the patched live "
+                        "preview with intact artifacts."
+                    ),
+                },
+            )
 
     def ship(self, task_id: Any, *, user_confirmed: bool = False) -> dict[str, Any]:
         """Commit + push ONLY with explicit approval and an intact proof."""

@@ -107,3 +107,16 @@ fails the job instead of skipping the live proof.
   apply. The driver compiles against the SDK; no device/Pixel claim is made.
 - The 10-real-bugs demo video is not claimed here.
 - No device-verified, Cursor-parity or Grok-parity claim is made anywhere.
+
+## Verify Before Done wiring (2026-12-30)
+
+The bundled `verification-before-completion` skill (adapted from
+obra/superpowers, MIT) is enforced in this same proof flow, not in a second
+verifier: `ProofService.claim_done(task_id, evidence=None)` allows a
+completion claim only when the task state is `proven` or `pushed`, the
+artifact manifest is intact, the workspace has not drifted, and any supplied
+evidence rows are fresh check kinds (`test`, `build`, `preview_proof`,
+`lint`, `typecheck`) with exit code 0, a 64-hex output digest and a
+timestamp at or after the task was created. Anything else returns
+`completion_without_fresh_evidence` (or the tamper/drift reason) with
+`claim_allowed: false` and changes nothing. See `docs/HARNESS_SKILLS.md`.

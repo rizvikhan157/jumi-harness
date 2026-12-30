@@ -46,7 +46,7 @@ from jumi_runtime.secure_input import (  # noqa: E402
 )
 
 CODE = "slice82-code-sentinel-3d7"
-NOTICES_SHA256 = "cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0"
+NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
 
 
 def _root():
@@ -258,7 +258,7 @@ def test_kotlin_secure_surfaces_unchanged_no_motion_no_bubble():
 
     notices = _root() / "THIRD_PARTY_NOTICES.md"
     raw = notices.read_bytes()
-    assert len(raw) == 353397
+    assert len(raw) == 369159
     assert hashlib.sha256(raw).hexdigest() == NOTICES_SHA256
 
     workflow = (_root() / ".github/workflows/android-build.yml").read_text()

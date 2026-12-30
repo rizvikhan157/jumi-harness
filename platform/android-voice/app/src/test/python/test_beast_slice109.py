@@ -58,8 +58,8 @@ from jumi_runtime.security import PermissionDenied  # noqa: E402
 from jumi_runtime.tool_registry import build_typed_registry  # noqa: E402
 from jumi_runtime.tools import ConfinedPhotoReader  # noqa: E402
 
-NOTICES_SHA256 = "cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0"
-NOTICES_BYTES = 353397
+NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
+NOTICES_BYTES = 369159
 GOOD_TEMPLATE = "https://search.example.com/find?q={query}"
 PNG_HEAD = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 JPEG_HEAD = b"\xff\xd8\xff\xe0" + b"\x00" * 28

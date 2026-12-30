@@ -3362,7 +3362,7 @@ Nous Research; fork notice is OAuth-client only, not this module);
 `drop_expired`/`evict_oldest`/`publish_lru` copied verbatim into
 `jumi_runtime/bounded_cache.py` (stdlib only, no new dependency;
 `live_loop_table` not copied). THIRD_PARTY_NOTICES.md is now
-353397 bytes, sha256 `cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`, root == bundled asset
+369159 bytes, sha256 `7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`, root == bundled asset
 (Appendix 5, Slice 99; superseding the Slice 97 state of 327308 bytes /
 `07ce95f8cdc747a2f200a3fa84b98fe399051c8ba6f9fdb8b9edc70638e50f48`, Appendix 4). Historical slice 64-68 records above retain
 their then-current 324932-byte / `b917f9cbcc076a0ac2d5e545c404cafcc8cb44df96d0dfe02aaf1e4b54522106` evidence; only this
@@ -3886,8 +3886,8 @@ copied (MIT). Upstream `agent/iteration_budget.py` at pinned commit
 `normalize_budget_warning_ratio` + `IterationBudget` verbatim,
 `allows_another_model_call` deliberately omitted (Hermes model-loop
 specific, documented in module + Appendix 5). Attribution:
-THIRD_PARTY_NOTICES.md Appendix 5; new notices state 353397 bytes,
-sha256 `cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`
+THIRD_PARTY_NOTICES.md Appendix 5; new notices state 369159 bytes,
+sha256 `7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
 (root == APK asset). WIRED into AgentRosterService (consume after
 gateway ALLOW, refund on executor exception) with explicit bridge
 supply IterationBudget(64); constructor default None = unbounded.
@@ -3907,8 +3907,8 @@ copied):** pairing-link phone wiring only (Kotlin transports +
 SharedProjectsActivity buttons over the existing Jumi-original
 Slice 95/96 `pairing_link.py` / bridge surfaces). No package,
 wheel or native dependency was added; THIRD_PARTY_NOTICES.md
-unchanged at 353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`
+unchanged at 369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
 (root == APK asset). Base HEAD
 `69b43d8c424080178f41ea95b04bd410ec1f72d0` (Slice 100, CI
 `50125400578` success); main
@@ -3926,8 +3926,8 @@ copied):** remaining host-surface wiring only
 scalars, delegate-chain/budget-reset/secure-custody UI callers)
 over existing Jumi-original Python/Kotlin surfaces. No package,
 wheel or native dependency was added; THIRD_PARTY_NOTICES.md
-unchanged at 353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`
+unchanged at 369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
 (root == APK asset). Base HEAD
 `d2b576bdae4141f75a87129f7ac4852326805578` (Slice 101, CI
 `50202112456` attempt 2 success); main
@@ -3946,8 +3946,8 @@ login + API key only) with shipped durable custody still refused
 the host supplies its confined writer; learning stays
 `session_time` (no scheduler); pairing stays `plain_handoff`.
 No package, wheel or native dependency was added;
-THIRD_PARTY_NOTICES.md unchanged at 353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`
+THIRD_PARTY_NOTICES.md unchanged at 369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
 (root == APK asset). Base HEAD
 `7ac05d7e5b69c9ec2d1786865bc47f09e94d21bf` (Slice 102, CI
 `50204805898` attempt 1 success); main
@@ -3963,8 +3963,8 @@ multi-agent (2026-12-30).** Base HEAD
 `feat/jumi-beast-architecture`; main
 `68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
 AAR or native dependency was added, removed or bumped;
-`THIRD_PARTY_NOTICES.md` unchanged (353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`,
+`THIRD_PARTY_NOTICES.md` unchanged (369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`,
 root == APK asset). `com.google.android.material:material:1.12.0` stays
 the already-listed direct dependency; it was audited for
 `MaterialButtonToggleGroup` and rejected for the mode pill (see the
@@ -3974,3 +3974,36 @@ planner/coordinator (`coworker_auto.py`) are original Jumi code,
 pattern-only. The bundled mascot asset `drawable-nodpi/jumi_logo.png` and
 the `jumi_zozo_cyan` colour token were deleted from the app resources.
 Details: `docs/SHELL_MODE_BAR_AND_COWORKER.md`.
+
+---
+
+**Record — Jumi Harness skills: fixed 5 skills adapted + bundled skills
+system (2026-12-30).** Base HEAD
+`732d2b71e78750f7330e282780d8f078e698d591` on
+`feat/jumi-beast-architecture`; main
+`68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
+AAR or native dependency was added, removed or bumped (stdlib only); the
+SBOM (`docs/SBOM.json`, generated from build files) is unchanged.
+`THIRD_PARTY_NOTICES.md` updated to 369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+(root == APK asset) with Appendix 6 recording four seated harness skills as
+adapted plain-text SKILL.md bundles, fetched 2026-12-30:
+`verification-before-completion` (obra/superpowers, commit
+`522986dabe61efd8bee711a6ffe30df679cf6195`, MIT, Copyright (c) 2025 Jesse
+Vincent, adapted; rule wired into `ProofService.claim_done`),
+`diagnosing-bugs` (mattpocock/skills, commit
+`558baad362af1352fb24c7998d758ba15ed8d581`, MIT, Copyright (c) 2026 Matt
+Pocock, adapted; bash HITL script and headless browser loop rewritten to
+Jumi's phone confirm through the permission gate, existing preview driver
+and isolated runner - no shell script seated), `skill-creator`
+(anthropics/skills, commit
+`719bc4d770751e89b8937629f83a2f87bcdef070`, Apache-2.0, Copyright 2026
+Anthropic, PBC, adapted; init/validate/package run only through Jumi's own
+Python runtime), `ci-cd-and-automation` (addyosmani/agent-skills, commit
+`abeb209c43eb9fff62ab078d48c16d8d11d6257c`, MIT, Copyright (c) 2025 Addy
+Osmani, adapted; examples rewritten from this repo's real workflow with the
+action pins already proven there). `web-design-reviewer`
+(github/awesome-copilot, commit
+`ea868734db309b254d2aad21a2e6bc04b71f2304`, MIT, Copyright GitHub, Inc.)
+is deferred: not seated, not bundled, no text reused, its unpinned browser
+automation download not added. Details: `docs/HARNESS_SKILLS.md`.

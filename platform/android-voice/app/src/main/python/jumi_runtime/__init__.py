@@ -84,6 +84,15 @@ from .skill_manifest import (
     SkillManifestGate,
     required_permission_for,
 )
+from .skill_bundles import (
+    SkillBundleLibrary,
+    confirm_save_from_work,
+    init_skill,
+    offer_save_from_work,
+    package_skill,
+    validate_skill_dir,
+    validate_skill_text,
+)
 from .voice import detect_language, normalize, reply_language
 from .workflow import InMemoryCheckpoints, Node, WorkflowEngine, WorkflowError, WorkflowState
 
@@ -147,6 +156,13 @@ __all__ = [
     "SkillDecision",
     "SkillManifestGate",
     "required_permission_for",
+    "SkillBundleLibrary",
+    "validate_skill_text",
+    "validate_skill_dir",
+    "init_skill",
+    "package_skill",
+    "offer_save_from_work",
+    "confirm_save_from_work",
     "detect_language",
     "normalize",
     "reply_language",

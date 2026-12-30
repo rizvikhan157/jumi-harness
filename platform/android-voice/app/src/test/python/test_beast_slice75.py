@@ -61,8 +61,8 @@ from jumi_runtime.permission_gateway import PermissionGateway  # noqa: E402
 OWNER = "jumi-a"
 HEAD74 = "5aa7602c58704d46a28e0c3c1caa8d225059ac57"
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
-NOTICES_SHA256 = "cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0"
-NOTICES_BYTES = 353397
+NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
+NOTICES_BYTES = 369159
 
 
 def _root():

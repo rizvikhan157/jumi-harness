@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "note": "Non-bundled skills the user may install from Jumi's skill library. Nothing here is active until the user previews it and confirms. Install is text only: no remote code, no shell, no network at install time.",
+  "catalog": [
+    {
+      "id": "release-notes-writer",
+      "name": "release-notes-writer",
+      "version": "1.0.0",
+      "description": "Draft short factual release notes from merged work, commits, or a change list. Use when the user asks for release notes, a changelog summary, or what changed in a version",
+      "license": "MIT",
+      "source_url": "https://github.com/rizvikhan157/jumi-harness",
+      "pin": "68d56d20962467dc0152f1cf195517dfecd04fec",
+      "copyright": "Copyright (c) 2026 Jumi",
+      "adaptation": "original",
+      "files_read": ["SKILL.md"],
+      "commands": [],
+      "network": false,
+      "skill_md": "---\nname: release-notes-writer\ndescription: Draft short factual release notes from merged work, commits, or a change list. Use when the user asks for release notes, a changelog summary, or what changed in a version\nlicense: MIT\nmetadata:\n  version: 1.0.0\n  copyright: Copyright (c) 2026 Jumi\n  adaptation: original\n---\n\n# Release Notes Writer\n\nTurn a list of merged changes into short, factual release notes that a user\ncan read in under a minute.\n\n## Steps\n\n1. Group the changes under **New**, **Improved**, and **Fixed**. Drop empty\n   groups.\n2. Write one short line per user-visible change. Lead with what changed for\n   the user, not with the file that changed.\n3. Keep internal-only entries (refactors, test-only edits) out unless the\n   user asks for an internal summary.\n4. Never invent a change that is not in the input list. If the list is empty\n   or unreadable, say so instead of filling the gaps.\n5. Never claim a change is device-verified, phone-tested, or benchmarked\n   unless the input already shows that evidence.\n\n## Output shape\n\n```\n## <version or date>\n\n### New\n- ...\n\n### Improved\n- ...\n\n### Fixed\n- ...\n```\n\nIf the user supplies a version and date, use them; otherwise label the\nsection with today's date only if the user confirms it.\n"
+    }
+  ]
+}

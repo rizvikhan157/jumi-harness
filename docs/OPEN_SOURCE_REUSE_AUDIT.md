@@ -14088,8 +14088,8 @@ Jumi-original equivalent of the studied pattern and label it original.
   pre-Slice-99 behaviour exactly. This wiring code around the copied
   class is original Jumi code and is labelled as such; only the
   counter class/ratio helper are the upstream copy.
-  Notices state after Appendix 5: 353397 bytes, sha256
-  `cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`
+  Notices state after Appendix 5: 369159 bytes, sha256
+  `7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
   (root == APK asset).
 
 ### Hermes candidates read and rejected for copy (evidence from code)
@@ -14205,8 +14205,8 @@ Patterns read upstream (API/tree reads at the pins above, no clone):
   (`word_count`/`send_note` only).
 
 Jumi-original code added this slice (no upstream code copied, so
-THIRD_PARTY_NOTICES.md is unchanged at 353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`):
+THIRD_PARTY_NOTICES.md is unchanged at 369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`):
 
 - `PairingBook.sas_code` / `sas_code_for_peer` (pairing.py): 6-digit
   HMAC SAS over the pairing id under the derived pairing secret;
@@ -14266,8 +14266,8 @@ though the Python was tested since Slice 95/96.
 Built this slice (original Jumi code only — the pairing-link
 logic itself is the existing Jumi-original Slice 95/96
 `pairing_link.py`; no upstream code was read-copied or added,
-so THIRD_PARTY_NOTICES.md is unchanged at 353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`):
+so THIRD_PARTY_NOTICES.md is unchanged at 369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`):
 
 - `JumiCoreBridge.PairingLinkReply` gains the flat `link` scalar;
   `SharedProjectTransport` gains `pairingLinkEncode` /
@@ -14511,8 +14511,8 @@ writer and Slice 104 Keystore custody original Jumi code.
 Owner order (18 Dec 2026): install everything not yet installed, in
 safe recommended scope. No new upstream copy was taken in this slice
 and no new dependency was added; THIRD_PARTY_NOTICES.md is unchanged
-(353397 bytes, sha256
-`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`).
+(369159 bytes, sha256
+`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`).
 Copilot's Sense/Flow/Vault/Network/Actions text (owner-pasted
 18 Dec 2026) is reference only - no code copied from it, no Actions
 SDK, marketplace or continuous-surveillance surface built. Grok-level
@@ -14705,3 +14705,26 @@ THIRD_PARTY_NOTICES.md and the SBOM are unchanged.
 Phone-fit rejections unchanged: pieces that need root/LSPosed/desktop/Node
 runtimes stay rejected for the phone app (the Node CDP driver is desktop/CI
 tooling only; the on-device proof driver is the Android WebView class).
+
+## 30 Dec 2026 — Harness skills: 5 fixed skills audited, 4 seated adapted, 1 deferred
+
+Owner order: adapt the fixed five bundled skills plus the bundled skills
+system (lazy load, off toggle, version rollback, catalog install) over
+Jumi's existing skills/plugins system. Each upstream SKILL.md and its
+LICENSE were fetched live on 30 Dec 2026 at the commit below before any
+adaptation. No code, script or dependency was copied; the four seated
+bundles are plain text with attribution.
+
+| Source | Upstream path at pinned commit | Commit | License verified | Verdict |
+| --- | --- | --- | --- | --- |
+| obra/superpowers | `skills/verification-before-completion/SKILL.md` | `522986dabe61efd8bee711a6ffe30df679cf6195` | MIT (Copyright (c) 2025 Jesse Vincent) | seated adapted as `verification-before-completion`; rule wired into existing `ProofService.claim_done` (no parallel verifier) |
+| mattpocock/skills | `skills/engineering/diagnosing-bugs/SKILL.md` | `558baad362af1352fb24c7998d758ba15ed8d581` | MIT (Copyright (c) 2026 Matt Pocock) | seated adapted as `diagnosing-bugs`; methodology kept as text, bash HITL script replaced by permission-gated phone confirm, browser loop by the existing preview driver; no shell script seated |
+| anthropics/skills | `skills/skill-creator/SKILL.md` (plus root `LICENSE.txt`) | `719bc4d770751e89b8937629f83a2f87bcdef070` | Apache-2.0 (Copyright 2026 Anthropic, PBC) | seated adapted as `skill-creator`; foreign paths rewritten to Jumi's skills root; init/validate/package re-implemented in Jumi's own Python runtime (stdlib only) |
+| addyosmani/agent-skills | `skills/ci-cd-and-automation/SKILL.md` | `abeb209c43eb9fff62ab078d48c16d8d11d6257c` | MIT (Copyright (c) 2025 Addy Osmani) | seated adapted as `ci-cd-and-automation`; examples rewritten from `.github/workflows/android-build.yml` with the pins already proven there |
+| github/awesome-copilot | `skills/web-design-reviewer/SKILL.md` | `ea868734db309b254d2aad21a2e6bc04b71f2304` | MIT (Copyright GitHub, Inc.) | DEFERRED - not seated, not bundled, no text reused; its Playwright MCP reference is an unpinned network download and is not phone-proven, so none of it was added |
+
+Not copied from any source: `run_loop` / `run_eval` Claude CLI scripts,
+`eval-viewer` HTML, Playwright/NPM steps, and the bash HITL template. The
+bundled system itself (`jumi_runtime/skill_bundles.py`) is Jumi-original;
+it reuses `skills.py`, `skill_manifest.py`, `plugins.py` license/pin
+conventions and the isolated runner. See `docs/HARNESS_SKILLS.md`.
