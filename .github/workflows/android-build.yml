@@ -232,6 +232,22 @@ jobs:
             -include-runtime -d /tmp/shell_mode_bar_seat.jar 2>&1 | tee /tmp/shell_mode_bar.log
           java -jar /tmp/shell_mode_bar_seat.jar 2>&1 | tee -a /tmp/shell_mode_bar.log
 
+      # Coworker voice entry seat (30 Dec 2026): pure-JVM checks of the voice
+      # entry policy (tile / assistant / light PiP / app entry, microphone
+      # denied stop, missing or unsupported pack fail-closed, transcript
+      # validation, honest status labels) plus source contracts pinning the
+      # Quick Settings tile service, the light PiP-capable entry activity,
+      # the manifest declarations (no new permission) and the Python TinyASR
+      # pack registry / SafetyGate wiring. No device/Pixel claim.
+      - name: Coworker voice entry seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/voiceentry/JumiVoiceEntryPolicy.kt \
+            app/src/test/java/dev/jumi/voice/VoiceEntrySeatTest.kt \
+            -include-runtime -d /tmp/voice_entry_seat.jar 2>&1 | tee /tmp/voice_entry.log
+          java -jar /tmp/voice_entry_seat.jar 2>&1 | tee -a /tmp/voice_entry.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness

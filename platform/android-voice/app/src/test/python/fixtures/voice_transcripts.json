@@ -1,0 +1,34 @@
+{
+  "note": "Hand-written transcript fixtures, NOT ASR recordings. The TinyASR native engine is not seated in this repo (no Rust build in CI) and the sherpa-onnx bn model assets are fetched only during CI APK builds, so no real ASR run produced these strings. They exercise transcript routing and fail-closed rules only; no WER, accuracy or device claim is made. The bn_en_mixed fixture is reported separately from the pure bn/en/hi fixtures.",
+  "fixtures": [
+    {
+      "id": "bn_meeting_time",
+      "kind": "bn",
+      "language": "bn",
+      "text": "কালকের মিটিং কয়টা বাজে সেটা মনে করিয়ে দিও",
+      "expect": "reaches_plan"
+    },
+    {
+      "id": "en_call_mom",
+      "kind": "en",
+      "language": "en",
+      "text": "call mom at seven and save a note",
+      "expect": "reaches_plan"
+    },
+    {
+      "id": "hi_meeting_time",
+      "kind": "hi",
+      "language": "hi",
+      "text": "मीटिंग कितने बजे है याद दिला दो",
+      "expect": "reaches_plan"
+    },
+    {
+      "id": "bn_en_mixed_shift",
+      "kind": "bn_en_mixed",
+      "language": "bn",
+      "text": "kal meeting ta 5pm e shift koro note kore rakho",
+      "expect": "reaches_plan",
+      "note": "Bangla-English code-switching fixture, reported separately from the pure-language fixtures."
+    }
+  ]
+}

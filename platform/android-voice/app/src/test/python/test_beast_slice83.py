@@ -69,7 +69,7 @@ OWNER = "jumi-a"
 PEER = "jumi-b"
 PROJECT = "proj-83"
 SENTINEL = "slice83-private-sentinel-7c1"
-NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
+NOTICES_SHA256 = "b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5"
 KEY_BYTES = bytes(range(32))
 OTHER_KEY_BYTES = bytes(range(32, 64))
 
@@ -486,7 +486,7 @@ def test_kotlin_key_path_wired_in_slice84_and_repo_guards():
 
     notices = root / "THIRD_PARTY_NOTICES.md"
     raw = notices.read_bytes()
-    assert len(raw) == 369159
+    assert len(raw) == 374962
     assert hashlib.sha256(raw).hexdigest() == NOTICES_SHA256
 
     main_activity = (

@@ -51,8 +51,8 @@ ORT_PIN = "13c2f68d48ef6df293a54e16dee0622545dbfdd5"
 # Slice 42 supersedes the slice-41 notices guard with the
 # freetype build-1 URL-pin state; that guard only.
 # Slice 44 supersedes notices (llama.cpp MIT Appendix 2): new size/hash.
-NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
-NOTICES_BYTES = 369159
+NOTICES_SHA256 = "b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5"
+NOTICES_BYTES = 374962
 OLD_NOTICES_SHA256 = "2f1ba1c7edfbd0a318a88126559e50a220b762c1c00eb5983a079595958921d0"
 
 

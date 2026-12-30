@@ -3362,7 +3362,7 @@ Nous Research; fork notice is OAuth-client only, not this module);
 `drop_expired`/`evict_oldest`/`publish_lru` copied verbatim into
 `jumi_runtime/bounded_cache.py` (stdlib only, no new dependency;
 `live_loop_table` not copied). THIRD_PARTY_NOTICES.md is now
-369159 bytes, sha256 `7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`, root == bundled asset
+374962 bytes, sha256 `b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`, root == bundled asset
 (Appendix 5, Slice 99; superseding the Slice 97 state of 327308 bytes /
 `07ce95f8cdc747a2f200a3fa84b98fe399051c8ba6f9fdb8b9edc70638e50f48`, Appendix 4). Historical slice 64-68 records above retain
 their then-current 324932-byte / `b917f9cbcc076a0ac2d5e545c404cafcc8cb44df96d0dfe02aaf1e4b54522106` evidence; only this
@@ -3886,8 +3886,8 @@ copied (MIT). Upstream `agent/iteration_budget.py` at pinned commit
 `normalize_budget_warning_ratio` + `IterationBudget` verbatim,
 `allows_another_model_call` deliberately omitted (Hermes model-loop
 specific, documented in module + Appendix 5). Attribution:
-THIRD_PARTY_NOTICES.md Appendix 5; new notices state 369159 bytes,
-sha256 `7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+THIRD_PARTY_NOTICES.md Appendix 5; new notices state 374962 bytes,
+sha256 `b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
 (root == APK asset). WIRED into AgentRosterService (consume after
 gateway ALLOW, refund on executor exception) with explicit bridge
 supply IterationBudget(64); constructor default None = unbounded.
@@ -3907,8 +3907,8 @@ copied):** pairing-link phone wiring only (Kotlin transports +
 SharedProjectsActivity buttons over the existing Jumi-original
 Slice 95/96 `pairing_link.py` / bridge surfaces). No package,
 wheel or native dependency was added; THIRD_PARTY_NOTICES.md
-unchanged at 369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+unchanged at 374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
 (root == APK asset). Base HEAD
 `69b43d8c424080178f41ea95b04bd410ec1f72d0` (Slice 100, CI
 `50125400578` success); main
@@ -3926,8 +3926,8 @@ copied):** remaining host-surface wiring only
 scalars, delegate-chain/budget-reset/secure-custody UI callers)
 over existing Jumi-original Python/Kotlin surfaces. No package,
 wheel or native dependency was added; THIRD_PARTY_NOTICES.md
-unchanged at 369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+unchanged at 374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
 (root == APK asset). Base HEAD
 `d2b576bdae4141f75a87129f7ac4852326805578` (Slice 101, CI
 `50202112456` attempt 2 success); main
@@ -3946,8 +3946,8 @@ login + API key only) with shipped durable custody still refused
 the host supplies its confined writer; learning stays
 `session_time` (no scheduler); pairing stays `plain_handoff`.
 No package, wheel or native dependency was added;
-THIRD_PARTY_NOTICES.md unchanged at 369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+THIRD_PARTY_NOTICES.md unchanged at 374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
 (root == APK asset). Base HEAD
 `7ac05d7e5b69c9ec2d1786865bc47f09e94d21bf` (Slice 102, CI
 `50204805898` attempt 1 success); main
@@ -3963,8 +3963,8 @@ multi-agent (2026-12-30).** Base HEAD
 `feat/jumi-beast-architecture`; main
 `68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
 AAR or native dependency was added, removed or bumped;
-`THIRD_PARTY_NOTICES.md` unchanged (369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`,
+`THIRD_PARTY_NOTICES.md` unchanged (374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`,
 root == APK asset). `com.google.android.material:material:1.12.0` stays
 the already-listed direct dependency; it was audited for
 `MaterialButtonToggleGroup` and rejected for the mode pill (see the
@@ -3984,8 +3984,8 @@ system (2026-12-30).** Base HEAD
 `68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
 AAR or native dependency was added, removed or bumped (stdlib only); the
 SBOM (`docs/SBOM.json`, generated from build files) is unchanged.
-`THIRD_PARTY_NOTICES.md` updated to 369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+`THIRD_PARTY_NOTICES.md` updated to 374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
 (root == APK asset) with Appendix 6 recording four seated harness skills as
 adapted plain-text SKILL.md bundles, fetched 2026-12-30:
 `verification-before-completion` (obra/superpowers, commit
@@ -4007,3 +4007,31 @@ action pins already proven there). `web-design-reviewer`
 `ea868734db309b254d2aad21a2e6bc04b71f2304`, MIT, Copyright GitHub, Inc.)
 is deferred: not seated, not bundled, no text reused, its unpinned browser
 automation download not added. Details: `docs/HARNESS_SKILLS.md`.
+
+---
+
+**Record — Coworker voice entry without opening the app + TinyASR offline
+packs (2026-12-30).** Base HEAD
+`d9ce1ee39c58aa2c0c59dfd88fe931ac4f97a862` on
+`feat/jumi-beast-architecture`; main
+`68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
+AAR or native dependency was added, removed or bumped (stdlib only); the
+SBOM (`docs/SBOM.json`) is unchanged. `THIRD_PARTY_NOTICES.md` updated to
+374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+(root == APK asset) with Appendix 7: `SkydivePhone` (`irrfanworldwide-rgb`,
+MIT, commit `b1d008cfe2b9fb5a8c3c19f3a0c177bcf86f44ad`, tile entry + safety
+rules adapted), `skydive-andriod` (`salahtarek404`, Apache-2.0, commit
+`d06ed333bdffa7e2d1fc96f571149f9e0783037e`, SafetyGate/PrivateFields rules
+adapted inside the existing permission gate; NOTICE carries cell-use
+Apache-2.0 and Diva MIT), `freedive` (`LarryWg`, MIT, commit
+`231a5fb9155ac2b49ae3afd0502310d77be811e8`, PiP pattern-only, nothing
+copied), `tinyasr` (`dkaraush`, Apache-2.0 incl. models, commit
+`c2e03f26442ab2e4b9e14c3919a85eede2f86d84`; pack registry/download/
+verification seated on-demand only, never bundled: bn.tzf.gz 35,834,382
+sha256 `acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791`,
+en-ru-uk.tzf.gz 33,400,935 sha256
+`5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53`,
+hi-mr-ur.tzf.gz 31,845,599 sha256
+`5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840`; native
+Rust engine NOT seated). Details: `docs/VOICE_ENTRY_AND_TINYASR.md`.

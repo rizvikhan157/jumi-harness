@@ -125,6 +125,34 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Coworker voice entry without opening the app's main screen:
+             a Quick Settings tile and a light PiP-capable entry activity.
+             The tile starts the existing voice flow (assistant session when
+             Jumi is the active assistant, else the light entry activity); it
+             never starts the microphone itself. The entry activity is not
+             exported and declares no new permission - microphone permission
+             is still checked at runtime and a denial stops honestly. -->
+        <service
+            android:name=".JumiTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_voice"
+            android:label="@string/voice_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name=".JumiVoiceEntryActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:theme="@style/Theme.JumiVoice"
+            android:label="@string/voice_entry_label" />
+
         <!-- Slice 105: daily learning check alarm. Not exported;
              the receiver only flags a pending due-check for the
              next app open, it never writes learning data. -->

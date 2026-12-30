@@ -6649,3 +6649,67 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 ```
+
+## Appendix 7 — Voice entry without opening the app + TinyASR offline packs (2026-12-30)
+
+This task seats the Coworker voice entry surfaces (Quick Settings tile,
+assistant session, light PiP entry activity) and the TinyASR offline ASR
+pack lifecycle. All new code is Jumi-original; the upstream projects below
+were read at the exact commits listed (fetched 2026-12-30) and either
+adapted as rules/text or recorded as pattern-only. No package, wheel, AAR or
+native dependency was added and no model pack is bundled in the APK.
+
+### Seated / adapted rules and patterns
+
+| Upstream source | Commit SHA fetched | License / copyright | Seated in Jumi | Verdict |
+| --- | --- | --- | --- | --- |
+| `irrfanworldwide-rgb/SkydivePhone` (`app/src/main/java/com/skydivephone/app/service/SkyDiveTileService.kt`, `safety/SafetyGate.kt`) | `b1d008cfe2b9fb5a8c3c19f3a0c177bcf86f44ad` | MIT — Copyright (c) 2026 SkyDive Phone Contributors | Quick Settings tile entry (`JumiTileService.kt` + `JumiVoiceEntry.kt`) and the payment/destructive/send/password refusal rules in `phone_control/safety_gate.py`, seated inside the existing permission gate | adapted (rules/patterns rewritten in Jumi's own Kotlin/Python; no file copied verbatim) |
+| `salahtarek404/skydive-andriod` (`core/safety/src/main/kotlin/app/skydive/core/safety/SafetyGate.kt`, `PrivateFields.kt`) | `d06ed333bdffa7e2d1fc96f571149f9e0783037e` | Apache-2.0 — Copyright salahtarek404/skydive-andriod contributors; NOTICE also carries cell-use (Copyright 2026 Raynan Wuyep and cell-use contributors, Apache-2.0) and Diva (Copyright (c) 2026 Vaardan Chennupati, MIT) | Private-field phrase list, payment/destructive/send/security keyword rules and the stale-screen check in `phone_control/safety_gate.py`, called by `PhoneControlGate.execute_plan` after its own permission check (never a parallel bypass). The upstream agent loop, accessibility service and overlay were NOT seated | adapted (rule list + verdict shape; Jumi keeps its own gate, audit chain and postcondition verifier) |
+| `LarryWg/freedive` (`src/control/kotlin/dev/freedive/PipDisplay.kt`) | `231a5fb9155ac2b49ae3afd0502310d77be811e8` | MIT — Copyright (c) 2026 Larry Wang | Inspected for the PiP pattern only. Its PiP display needs the Freedive ControlService/accessibility/overlay pipeline and secondary-display launches, which does not fit Jumi's light voice entry. Jumi's PiP entry (`JumiVoiceEntryActivity.kt`) uses the standard Android PiP API and is Jumi-original | pattern-only; nothing copied or seated |
+| `dkaraush/tinyasr` (`models/`, `README.md`, `LICENSE`) | `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` | Apache-2.0 (including the model files in `models/`) — dkaraush/tinyasr contributors; README attribution: models trained primarily on YODAS v3 (ESPnet, CC BY 3.0), built-in Silero VAD (MIT) | Pack registry, permission-gated download-on-demand, exact size + SHA-256 verification, one-pack-at-a-time loader and fail-closed states in `jumi_runtime/tinyasr_packs.py`. The TinyASR native Rust inference core is NOT built in this repo's CI (no Rust toolchain) and stays pattern-only; `JumiAsr` (sherpa-onnx) remains the on-device engine | pack lifecycle seated (Jumi-original code, models pinned below); native engine NOT seated |
+
+### TinyASR model packs (download-on-demand only, NEVER bundled in the APK)
+
+| Pack id | Upstream file (commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`) | Bytes | SHA-256 |
+| --- | --- | --- | --- |
+| `bn` (Bengali) | `https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/bn.tzf.gz` | 35,834,382 | `acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791` |
+| `en` (English; upstream `en-ru-uk` pack) | `https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-ru-uk.tzf.gz` | 33,400,935 | `5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53` |
+| `hi` (Hindi; upstream `hi-mr-ur` pack) | `https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/hi-mr-ur.tzf.gz` | 31,845,599 | `5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840` |
+
+Only these three pack ids are selectable (bn / en / hi); no other language
+pack is bundled, registered or downloaded. Packs are fetched only after
+explicit permission + confirmation and are verified by size and SHA-256
+before use; a missing, corrupt or unverified pack fails closed with a clear
+unavailable state and keeps no partial file. No network ASR fallback and no
+cloud speech service exist on the voice path.
+
+### License texts
+
+The Apache License 2.0 full text for `skill-creator` in Appendix 6 also
+covers the Apache-2.0 sources above (`skydive-andriod`, `tinyasr`). The MIT
+terms in Appendix 6 apply to the MIT holders added here: Copyright (c) 2026
+SkyDive Phone Contributors; Copyright (c) 2026 Larry Wang; Copyright (c) 2026
+Vaardan Chennupati. `salahtarek404/skydive-andriod` NOTICE reproduced:
+
+```
+Skydive for Android
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This product includes command validation rules and tests ported to Kotlin from
+skydive-ios (https://github.com/WolfCustoms-Agent/skydive-ios), which is built on
+cell-use. Its notice is reproduced here and in licenses/cell-use-NOTICE.txt:
+
+  cell-use
+  Copyright 2026 Raynan Wuyep and cell-use contributors.
+
+  Original project code is licensed under the Apache License, Version 2.0.
+  Third-party components retain their own licenses and copyright notices.
+
+This product includes code adapted from Diva
+(https://github.com/vardan9674/Diva-opensource), used under the MIT License:
+
+  Copyright (c) 2026 Vaardan Chennupati
+
+The full text is in licenses/Diva-MIT.txt. Files adapted from either project say
+so in a comment at the top.
+```

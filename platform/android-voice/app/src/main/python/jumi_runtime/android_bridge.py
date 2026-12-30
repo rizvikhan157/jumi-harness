@@ -7195,6 +7195,112 @@ def phone_control_foreground(package_name, is_password_screen=False):
         return _hub_fail(type(exc).__name__)
 
 
+def voice_entry_intent(source, record_audio_granted, app_in_foreground=False,
+                       wake_service_running=False, android_background_mic_allowed=False,
+                       tile_start_allowed=True, asr_pack_id="bn"):
+    """Tile / assistant / PiP / app voice entry decision for the Kotlin host.
+
+    The pack-ready flag is read from the verified pack store (never trusted
+    from the caller). No transcript is created here and no mic is opened.
+    """
+    try:
+        hub = _ensure_hub()
+        from .phone_control.voice_flow import VoiceEntryIntent
+        from .tinyasr_packs import resolve_pack
+
+        pid = resolve_pack(asr_pack_id)
+        pack_ready = bool(pid) and hub.voice_packs.state(pid) == "verified"
+        plan = hub.phone.handle_voice_intent(
+            VoiceEntryIntent(
+                source=str(source or ""),
+                record_audio_granted=_bool_arg(record_audio_granted),
+                app_in_foreground=_bool_arg(app_in_foreground),
+                wake_service_running=_bool_arg(wake_service_running),
+                android_background_mic_allowed=_bool_arg(android_background_mic_allowed),
+                tile_start_allowed=_bool_arg(tile_start_allowed),
+                asr_pack_id=str(asr_pack_id or ""),
+                asr_pack_ready=pack_ready,
+            )
+        )
+        return {
+            "ok": bool(plan.get("ok")),
+            "reason": str(plan.get("reason") or ""),
+            "allowed": bool(plan.get("allowed")),
+            "starts_voice_flow": bool(plan.get("starts_voice_flow")),
+            "starts_mic": bool(plan.get("starts_mic")),
+            "needs_app_open": bool(plan.get("needs_app_open")),
+            "pipeline": str(plan.get("pipeline") or ""),
+            "entry_ui": str(plan.get("entry_ui") or ""),
+            "pack_id": str(plan.get("pack_id") or ""),
+            "user_explanation": str(plan.get("user_explanation") or ""),
+        }
+    except Exception as exc:  # noqa: BLE001 - boundary never raises into Kotlin
+        return {"ok": False, "reason": type(exc).__name__, "allowed": False,
+                "starts_voice_flow": False, "starts_mic": False, "needs_app_open": False,
+                "pipeline": "none", "entry_ui": "", "pack_id": "",
+                "user_explanation": "Voice entry is not available right now."}
+
+
+def tinyasr_pack_status():
+    try:
+        st = _ensure_hub().voice_packs.status()
+        packs = []
+        for pid in st.get("supported") or []:
+            row = st["packs"][pid]
+            packs.append({
+                "id": pid, "label": str(row["label"]), "file": str(row["file"]),
+                "size_bytes": int(row["size_bytes"]), "sha256": str(row["sha256"]),
+                "state": str(row["state"]), "active": bool(row["active"]),
+            })
+        engine = st.get("engine") or {}
+        return {
+            "ok": True, "reason": "",
+            "supported": ",".join(st.get("supported") or []),
+            "installed": ",".join(st.get("installed") or []),
+            "active": str(st.get("active") or ""),
+            "one_pack_active_at_a_time": True,
+            "bundled_in_apk": False,
+            "network_asr_fallback": False,
+            "cloud_speech": False,
+            "engine_seated": bool(engine.get("seated")),
+            "engine_reason": str(engine.get("reason") or ""),
+            "packs_json": json.dumps(packs, ensure_ascii=True),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": type(exc).__name__, "supported": "bn,en,hi",
+                "installed": "", "active": "", "one_pack_active_at_a_time": True,
+                "bundled_in_apk": False, "network_asr_fallback": False,
+                "cloud_speech": False, "engine_seated": False,
+                "engine_reason": "unavailable", "packs_json": "[]"}
+
+
+def tinyasr_pack_download(pack_id, permission_granted=False, user_confirmed=False):
+    try:
+        res = _ensure_hub().voice_packs.download(
+            str(pack_id or ""),
+            permission_granted=_bool_arg(permission_granted),
+            user_confirmed=_bool_arg(user_confirmed),
+        )
+        return {"ok": bool(res.get("ok")), "reason": str(res.get("reason") or ""),
+                "installed": bool(res.get("installed")), "fetched": bool(res.get("fetched")),
+                "pack_id": str(res.get("pack_id") or ""), "bytes": int(res.get("bytes") or 0),
+                "sha256": str(res.get("sha256") or "")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": type(exc).__name__, "installed": False,
+                "fetched": False, "pack_id": str(pack_id or ""), "bytes": 0, "sha256": ""}
+
+
+def tinyasr_pack_verify(pack_id):
+    try:
+        res = _ensure_hub().voice_packs.verify(str(pack_id or ""))
+        return {"ok": bool(res.get("ok")), "reason": str(res.get("reason") or ""),
+                "pack_id": str(res.get("pack_id") or ""),
+                "removed": bool(res.get("removed"))}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": type(exc).__name__,
+                "pack_id": str(pack_id or ""), "removed": False}
+
+
 def _hub_latest_workspace_id(hub):
     try:
         rows = [w for w in hub.copilot.list_workspaces()

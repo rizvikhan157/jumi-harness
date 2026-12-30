@@ -217,6 +217,10 @@ class JumiHub:
             app_private_root=self.root,
             permissions=initial_permissions,
         )
+        # TinyASR offline packs: download-on-demand, verified; never bundled.
+        from ..tinyasr_packs import TinyAsrPackStore
+
+        self.voice_packs = TinyAsrPackStore(self.root / "tinyasr_packs")
         self.copilot = CopilotLiveManager(
             self.root / "copilot_state.json",
             app_private_root=self.root,

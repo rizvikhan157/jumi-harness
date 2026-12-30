@@ -14088,8 +14088,8 @@ Jumi-original equivalent of the studied pattern and label it original.
   pre-Slice-99 behaviour exactly. This wiring code around the copied
   class is original Jumi code and is labelled as such; only the
   counter class/ratio helper are the upstream copy.
-  Notices state after Appendix 5: 369159 bytes, sha256
-  `7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`
+  Notices state after Appendix 5: 374962 bytes, sha256
+  `b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
   (root == APK asset).
 
 ### Hermes candidates read and rejected for copy (evidence from code)
@@ -14205,8 +14205,8 @@ Patterns read upstream (API/tree reads at the pins above, no clone):
   (`word_count`/`send_note` only).
 
 Jumi-original code added this slice (no upstream code copied, so
-THIRD_PARTY_NOTICES.md is unchanged at 369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`):
+THIRD_PARTY_NOTICES.md is unchanged at 374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`):
 
 - `PairingBook.sas_code` / `sas_code_for_peer` (pairing.py): 6-digit
   HMAC SAS over the pairing id under the derived pairing secret;
@@ -14266,8 +14266,8 @@ though the Python was tested since Slice 95/96.
 Built this slice (original Jumi code only — the pairing-link
 logic itself is the existing Jumi-original Slice 95/96
 `pairing_link.py`; no upstream code was read-copied or added,
-so THIRD_PARTY_NOTICES.md is unchanged at 369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`):
+so THIRD_PARTY_NOTICES.md is unchanged at 374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`):
 
 - `JumiCoreBridge.PairingLinkReply` gains the flat `link` scalar;
   `SharedProjectTransport` gains `pairingLinkEncode` /
@@ -14511,8 +14511,8 @@ writer and Slice 104 Keystore custody original Jumi code.
 Owner order (18 Dec 2026): install everything not yet installed, in
 safe recommended scope. No new upstream copy was taken in this slice
 and no new dependency was added; THIRD_PARTY_NOTICES.md is unchanged
-(369159 bytes, sha256
-`7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a`).
+(374962 bytes, sha256
+`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`).
 Copilot's Sense/Flow/Vault/Network/Actions text (owner-pasted
 18 Dec 2026) is reference only - no code copied from it, no Actions
 SDK, marketplace or continuous-surveillance surface built. Grok-level
@@ -14728,3 +14728,20 @@ Not copied from any source: `run_loop` / `run_eval` Claude CLI scripts,
 bundled system itself (`jumi_runtime/skill_bundles.py`) is Jumi-original;
 it reuses `skills.py`, `skill_manifest.py`, `plugins.py` license/pin
 conventions and the isolated runner. See `docs/HARNESS_SKILLS.md`.
+
+## 30 Dec 2026 — Coworker voice entry (tile / assistant / light PiP) + TinyASR packs
+
+Each repo was read live at the commit below on 30 Dec 2026 (license file +
+source files) before any adaptation. No code file was copied verbatim; no
+package was added; no model is bundled.
+
+| Source | Files read at pinned commit | Commit | License verified | Verdict |
+| --- | --- | --- | --- | --- |
+| irrfanworldwide-rgb/SkydivePhone | `service/SkyDiveTileService.kt`, `safety/SafetyGate.kt`, manifest | `b1d008cfe2b9fb5a8c3c19f3a0c177bcf86f44ad` | MIT — Copyright (c) 2026 SkyDive Phone Contributors | adapted: Quick Settings tile pattern -> `JumiTileService.kt`/`JumiVoiceEntry.kt`; payment/destructive/send/password refusal rules -> `phone_control/safety_gate.py`; overlay/Gemini Live/accessibility pieces NOT seated |
+| salahtarek404/skydive-andriod | `core/safety/.../SafetyGate.kt`, `PrivateFields.kt`, `Verdict.kt`, `GatedPhone.kt`, `NOTICE` | `d06ed333bdffa7e2d1fc96f571149f9e0783037e` | Apache-2.0 + NOTICE (cell-use Apache-2.0, Diva MIT) | adapted: private-field phrase list, risk keyword rules, stale-screen check -> `safety_gate.py`, called inside existing `PhoneControlGate` (never a parallel bypass); agent loop/accessibility/overlay NOT seated |
+| LarryWg/freedive | `src/control/kotlin/dev/freedive/PipDisplay.kt` | `231a5fb9155ac2b49ae3afd0502310d77be811e8` | MIT — Copyright (c) 2026 Larry Wang | pattern-only: its PiP display depends on its ControlService/accessibility/overlay/secondary-display pipeline; does not fit the light voice entry; nothing copied (Jumi PiP entry uses the standard Android PiP API) |
+| dkaraush/tinyasr | `README.md`, `LICENSE`, `models/` listing + three pack files downloaded to compute SHA-256 | `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` | Apache-2.0 including model files (README attribution: YODAS v3 CC BY 3.0 training data, Silero VAD MIT) | pack lifecycle seated in Jumi's own Python (`tinyasr_packs.py`): 3 packs only (bn/en/hi), download-on-demand after permission, size + SHA-256 verify, one active pack, fail-closed; Rust native engine NOT seated (no Rust build in CI) -> pattern-only, engine seam reports `tinyasr_engine_unavailable` |
+
+Locked scope honored: no other language pack (ru/uk/mr/ur inside the
+multi-language files are refused as `language_pack_not_allowed`), no network
+ASR fallback, no cloud speech. Details: `docs/VOICE_ENTRY_AND_TINYASR.md`.

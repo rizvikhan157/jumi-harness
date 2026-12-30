@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Any, Callable, Mapping
 
 from .audit import HashChainAuditLog
+from .safety_gate import SafetyContext, evaluate_context
 
 
 class ActionType(str, Enum):
@@ -132,6 +133,7 @@ class PhoneControlGate:
         executor: ExecutorFn,
         verifier: VerifierFn,
         now_epoch: float | None = None,
+        safety_context: SafetyContext | None = None,
     ) -> GateDecision:
         now = time.time() if now_epoch is None else now_epoch
 
@@ -191,6 +193,40 @@ class PhoneControlGate:
                 detail=perm_reason,
                 audit_entry_hash=entry.entry_hash,
             )
+
+        # SafetyGate runs inside this existing permission gate (never as a
+        # parallel bypass): a hard block or an unconfirmed risky action can
+        # only stop the plan that permission already allowed.
+        if safety_context is not None:
+            verdict = evaluate_context(
+                safety_context, target_package=plan.target_package
+            )
+            if verdict.blocked_hard or verdict.requires_confirmation:
+                outcome = (
+                    "denied_safety_gate" if verdict.blocked_hard else "needs_confirmation"
+                )
+                entry = self._audit.append(
+                    event_type="phone_control.safety_gate",
+                    action_id=plan.plan_id,
+                    outcome=outcome,
+                    payload={
+                        "action_type": plan.action_type.value,
+                        "target_package": plan.target_package,
+                        "rule": verdict.rule,
+                        "risk": verdict.risk,
+                        "requires_confirmation": verdict.requires_confirmation,
+                    },
+                )
+                return GateDecision(
+                    plan_id=plan.plan_id,
+                    allowed=False,
+                    executed=False,
+                    verified=False,
+                    status=outcome,
+                    detail=verdict.rule,
+                    audit_entry_hash=entry.entry_hash,
+                    result=verdict.as_dict(),
+                )
 
         try:
             exec_result = dict(executor(plan))

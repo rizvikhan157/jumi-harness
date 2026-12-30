@@ -492,4 +492,10 @@
     <string name="group_grant_granted">Access granted</string>
     <string name="group_grant_none">No access yet</string>
     <string name="group_delivery_header">Delivery per member:</string>
+    <string name="voice_tile_label">Jumi voice</string>
+    <string name="voice_entry_label">Jumi voice</string>
+    <string name="voice_entry_no_mic">Microphone permission is not granted. Allow the microphone for Jumi in Android Settings, then try again.</string>
+    <string name="voice_entry_mic_busy">The microphone is still in use. Please try again.</string>
+    <string name="voice_entry_confirm">Confirm</string>
+    <string name="voice_entry_cancel">Cancel</string>
 </resources>

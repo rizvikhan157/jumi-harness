@@ -59,7 +59,7 @@ OWNER = "jumi-a"
 PEER = "jumi-b"
 PROJECT = "proj-1"
 CODE = "slice70-code-sentinel-7c9"
-NOTICES_SHA256 = "7c81d82cf2fd9c0f41e8c048a1561ffca5e5453894aee661eaf0a6080f667b0a"
+NOTICES_SHA256 = "b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5"
 
 
 def _root():
@@ -482,7 +482,7 @@ def test_snapshot_shapes_and_repo_guards_unchanged_slice70():
 
     notices = _root() / "THIRD_PARTY_NOTICES.md"
     raw = notices.read_bytes()
-    assert len(raw) == 369159
+    assert len(raw) == 374962
     assert hashlib.sha256(raw).hexdigest() == NOTICES_SHA256
 
     assert _main_activity().count(".handle(") == 1

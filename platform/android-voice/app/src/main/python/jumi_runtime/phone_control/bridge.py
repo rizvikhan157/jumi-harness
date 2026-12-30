@@ -11,6 +11,7 @@ from .context import ScreenContextStore
 from .distraction import DistractionBlockEngine, DistractionRule
 from .gate import ActionRisk, ActionType, PermissionState, PhoneControlGate, TypedPlan
 from .voice_entry import VoiceEntryRequest, evaluate_voice_entry
+from .voice_flow import VoiceEntryIntent, plan_voice_entry
 
 
 class PhoneControlBridge:
@@ -185,6 +186,22 @@ class PhoneControlBridge:
             payload={"pipeline": result.pipeline, "reason": result.reason},
         )
         return asdict(result)
+
+    def handle_voice_intent(self, intent: VoiceEntryIntent) -> dict[str, Any]:
+        """Tile / assistant / PiP / app entry decision, audited (content-free)."""
+        plan = plan_voice_entry(intent)
+        self.audit.append(
+            event_type="phone_control.voice_intent",
+            action_id="voice_entry",
+            outcome="allowed" if plan.get("allowed") else "blocked",
+            payload={
+                "source": str(intent.source or "")[:16],
+                "pipeline": str(plan.get("pipeline") or "")[:48],
+                "reason": str(plan.get("reason") or "")[:48],
+                "pack_id": str(plan.get("pack_id") or "")[:8],
+            },
+        )
+        return plan
 
     def verify_audit_integrity(self) -> tuple[bool, str]:
         return verify_chain(self.audit.log_path)
