@@ -31,7 +31,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import dev.jumi.voice.flex.AndroidFlexModelPrefs
 import dev.jumi.voice.flex.FlexModel
 import dev.jumi.voice.flex.FlexUiModel
 import dev.jumi.voice.shell.CoworkerProgress

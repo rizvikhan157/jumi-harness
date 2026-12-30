@@ -12,7 +12,6 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import dev.jumi.voice.flex.AndroidFlexModelPrefs
 import dev.jumi.voice.flex.FlexMode
 import dev.jumi.voice.flex.FlexModel
 import dev.jumi.voice.flex.FlexUiModel
