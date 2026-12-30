@@ -200,6 +200,22 @@ jobs:
             -include-runtime -d /tmp/pocket_hunk_undo_seat.jar 2>&1 | tee /tmp/pocket_hunk.log
           java -jar /tmp/pocket_hunk_undo_seat.jar 2>&1 | tee -a /tmp/pocket_hunk.log
 
+      # Pocket Codes completion notifications (gap #4) + bounded 3-round loop
+      # with plan preview (gap #5): pure-JVM checks of plain wording, stable
+      # notice ids, delivery decision table, Android 13 permission mapping and
+      # round/plan labels, plus source contracts pinning plan-first UI, the
+      # single channel, immutable tap intent, foreground suppression, the
+      # permission button/Settings path, resume and notice delivery across
+      # bridge, both hosts, Python bridge and PocketRuntimeActivity.
+      - name: Pocket completion notify + plan/round loop seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketCompletion.kt \
+            app/src/test/java/dev/jumi/voice/PocketCompletionSeatTest.kt \
+            -include-runtime -d /tmp/pocket_completion_seat.jar 2>&1 | tee /tmp/pocket_completion.log
+          java -jar /tmp/pocket_completion_seat.jar 2>&1 | tee -a /tmp/pocket_completion.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness

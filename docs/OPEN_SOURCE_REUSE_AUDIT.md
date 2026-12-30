@@ -14611,3 +14611,45 @@ base hashes + branch/HEAD, exact-base selective apply with drift/stale
 fail-closed, and a horizontal-drag gesture on plain framework views next to
 visible buttons. None of the four candidates was phone-fit as a component,
 so no pin/attribution/SBOM obligation attaches to shipped code.
+
+---
+
+## Addendum — Codes completion notification + 3-round loop with plan preview (2026-12-30, gaps #4 and #5)
+
+**Base:** `feat/jumi-beast-architecture` at
+`f8ec243050864b112da340c39956dc34ef0ba3b4`. **No code was vendored, copied
+or linked in this addendum.** Gap #4 reuses the already-bundled AndroidX
+Core library (`NotificationCompat` / `NotificationManagerCompat` through
+`androidx.core:core-ktx:1.13.1`, already a direct dependency and already
+listed in `THIRD_PARTY_NOTICES.md` / `docs/DEPENDENCY_LICENSE_INVENTORY.md`)
+exactly as the existing `JumiMicForegroundService` does; Jumi's own
+notification record/wording rules live in
+`jumi_runtime/pocket_runtime/notify.py` and `PocketCompletion.kt`
+(pattern-only). Gap #5 adds `MAX_TASK_ROUNDS = 3`, `MAX_FIX_ROUNDS = 2`,
+`MAX_TASK_MODEL_CALLS = 12`, the stop rules and the plan-preview/resume
+state in Jumi's own stdlib code. No dependency changed (SBOM and
+`THIRD_PARTY_NOTICES.md` untouched).
+
+Licenses were re-verified live on GitHub (2026-12-30) at the pinned commits
+below and the real source files were read before any Jumi code was written.
+Full record: `docs/COMPLETION_NOTIFY_AND_ROUND_LOOP.md`.
+
+| Source | Canonical repo | Pinned commit | License at pinned SHA | Verdict | Phone-fit / separable component? |
+| --- | --- | --- | --- | --- | --- |
+| AndroidX Core `NotificationCompat` / `NotificationManagerCompat` | https://github.com/androidx/androidx | `7f825b6d1507b7ca25d37e66e0c761ec6f994450` | Apache-2.0 (`LICENSE.txt` blob sha `e454a525…`) | used as the existing bundled library for gap #4 posting; Jumi rules pattern-only | Already a direct dependency (`core-ktx 1.13.1`); `NotificationManagerCompat.areNotificationsEnabled()` + channel creation + `NotificationCompat.Builder` are the supported surface. No new dependency, no vendored source. |
+| Notifee | https://github.com/invertase/notifee | `2a5c19ab6beda3d03b32912e2bbdd0d73f9de8a6` | Apache-2.0 (`LICENSE` blob sha `9d802a7f…`) | rejected for gap #4 | No — a new AAR + JS-facing surface wrapping the same platform notification APIs the app already calls. |
+| Aider (`base_coder.py` reflection loop) | https://github.com/Aider-AI/aider | `5dc9490bb35f9729ef2c95d00a19ccd30c26339c` | Apache-2.0 (`LICENSE.txt` blob sha `d6456956…`) | pattern-only for gap #5 | No — `max_reflections = 3` / `num_reflections` is clear, but the file is tied to litellm, rich, prompt_toolkit and the repo map. Pattern reimplemented: 3-round cap + honest stop message. |
+| opencode (session runner retry) | https://github.com/anomalyco/opencode | `1bee8efe165ca1fadb7586b773beca9211ac65a4` | MIT (`LICENSE` blob sha `6439474b…`) | pattern-only for gap #5 | No — `packages/core/src/session/runner/retry.ts` imports the Effect runtime and `@opencode/*`; retries transient model errors, not test-fix rounds. |
+| Cline (`retryOperation` / retry-empty-response middleware) | https://github.com/cline/cline | `9989d14323e87ca176c90916100e9437751b9129` | Apache-2.0 (`LICENSE` blob sha `05ae14a3…`) | pattern-only for gap #5 | No — VS Code extension host + AI SDK middleware (`apps/vscode/src/utils/retry.ts`, `sdk/packages/llms/.../retry-empty-response.ts`). |
+| Goose (`agents/retry.rs`, `state_machine/ops_retry.rs`) | https://github.com/aaif-goose/goose | `250d77def390b48065d22aa8841e1404361b69d8` | Apache-2.0 (`LICENSE` blob sha `c83043d4…`) | pattern-only for gap #5 | No — Rust + tokio subprocess success checks. |
+| LangGraph (`InMemorySaver` checkpointer) | https://github.com/langchain-ai/langgraph | `8f0eb9294b76c888c3b7398aedda3daa03ac055e` | MIT (`LICENSE` blob sha `fc0602fe…`) | pattern-only for gap #5 | No — `libs/checkpoint/langgraph/checkpoint/memory/__init__.py` imports `langchain_core.runnables`; the checkpoint tuple (thread/namespace/id + parent) pattern was reimplemented over Jumi's existing `_JsonStore`. |
+| openai/codex | https://github.com/openai/codex | `cfbdbdcc4a6308425c91e70d30fca332f1bdd530` | Apache-2.0 (`LICENSE` blob sha `4606e72e…`) | pattern-only for gap #5 | No — Rust workspace with desktop/CLI host assumptions. |
+
+Patterns taken (reimplemented in Jumi's own code, not copied): one notice
+per resting point with deterministic ids and delivery state kept in the
+checkpoint store; superseding older pending notices when the task moves on;
+foreground-result suppression; Android 13 permission-state mapping; a
+bounded reflection count of 3 with honest stop codes; checkpoint
+tuple/parent resume semantics over the existing persisted JSON task store.
+No new pin/attribution/SBOM obligation attaches to shipped code beyond the
+already-bundled AndroidX Core dependency.

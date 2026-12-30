@@ -27,23 +27,38 @@ from urllib.parse import urlparse
 from .classifier import RepoCategory, SupportLevel
 from .codeloop import (
     GENERATION_TOOL_DOCS,
+    MAX_FIX_ROUNDS,
     MAX_INSTRUCTION_CHARS,
     MAX_MODEL_CALLS,
     MAX_PROPOSED_FILES,
+    MAX_TASK_MODEL_CALLS,
+    MAX_TASK_ROUNDS,
     EditPayloadError,
     GenerationFailed,
     GenerationSlot,
     GenerationUnavailable,
+    NotificationStore,
     PatchStore,
+    PlanStore,
     RelevantFile,
     TaskStore,
     build_prompt,
+    error_fingerprint,
+    failure_stop_decision,
     generation_executor,
     new_hex_id,
     now_ts,
     parse_edits_payload,
     parse_model_proposal,
     select_relevant_files,
+    test_summary,
+)
+from .notify import (
+    OUTCOME_DONE,
+    OUTCOME_FAILED,
+    OUTCOME_NEEDS_APPROVAL,
+    build_notification,
+    public_notification,
 )
 from .egress import EgressLedger, EgressPolicy, grant_hosts
 from .fastpath import FastPathDispatcher
@@ -286,6 +301,8 @@ class PocketRuntimeService:
         self.generation = GenerationSlot(generator)
         self.patches = PatchStore(self.root / "_state" / "patches")
         self.tasks = TaskStore(self.root / "_state" / "tasks")
+        self.plans = PlanStore(self.root / "_state" / "plans")
+        self.notifications = NotificationStore(self.root / "_state" / "notifications")
         self.undo = UndoStore(self.root / "_state" / "undo")
         self._test_state_root = self.root / "_state" / "testruns"
         self._git_lock = threading.RLock()
@@ -2847,6 +2864,43 @@ class PocketRuntimeService:
                         "reason": "rules_conflict_safety_wins:%d" % len(rules_info["conflicts"]),
                     }
                 )
+        # Per-round checkpoint (gap #5): persisted before the reply so an app
+        # kill resumes at this exact round and never re-generates it.
+        plan_info = outcome.get("plan") if isinstance(outcome.get("plan"), dict) else None
+        task_plan = task.get("plan") if isinstance(task.get("plan"), dict) else None
+        round_plan = str(
+            (task_plan or {}).get("goal") or (plan_info or {}).get("summary") or ""
+        )[:200]
+        rounds = task.setdefault("rounds", [])
+        rounds.append(
+            {
+                "round": int(round_no) + 1,
+                "round_no": int(round_no),
+                "kind": kind,
+                "patch_id": patch_id,
+                "status": "proposed",
+                "plan": round_plan,
+                "model_calls": int(meta.get("model_calls") or 0),
+                "error_summary": "",
+                "error_fingerprint": "",
+                "test_status": "",
+                "final_reason": "",
+                "created_ts": now_ts(),
+                "updated_ts": now_ts(),
+            }
+        )
+        task["current_round"] = int(round_no) + 1
+        task["round_limit"] = MAX_TASK_ROUNDS
+        # A previewed diff is a resting point of the background work: the user
+        # must approve it. One notification per round preview (deduped by id).
+        self._record_notification(
+            task,
+            OUTCOME_NEEDS_APPROVAL,
+            "awaiting_hunk_approval",
+            event_key=f"preview:{patch_id}",
+            round_no=round_no,
+            patch_id=patch_id,
+        )
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
         return self._generation_reply(task, patch)
@@ -2946,21 +3000,343 @@ class PocketRuntimeService:
         previous["updated_ts"] = now_ts()
         self.tasks.save(previous["task_id"], previous)
 
-    def _save_generation_failure(self, task: dict[str, Any], status: str, reason: str) -> None:
-        task["status"] = status
-        task.setdefault("events", []).append({"stage": "generate", "status": "blocked", "reason": reason})
+    # -- bounded loop checkpoint + completion notifications (gaps #4, #5) ----
+
+    def _task_model_calls(self, task: dict[str, Any]) -> int:
+        return int(((task.get("metrics") or {}).get("generation_model_calls")) or 0)
+
+    def _record_notification(
+        self,
+        task: dict[str, Any],
+        outcome: str,
+        reason: str,
+        *,
+        event_key: str,
+        round_no: int = 0,
+        patch_id: str = "",
+    ) -> tuple[dict[str, Any], bool]:
+        """Persist one pending completion notification; duplicate events dedupe by id."""
+        record = build_notification(
+            task, outcome, reason, event_key=event_key, round_no=round_no, patch_id=patch_id
+        )
+        nid = str(record["notification_id"])
+        try:
+            existing = self.notifications.load(nid)
+        except (KeyError, ValueError):
+            existing = None
+        if existing is not None:
+            return existing, False
+        self.notifications.save(nid, record)
+        ids = task.setdefault("notification_ids", [])
+        if nid not in ids:
+            ids.append(nid)
+        # A newer resting point supersedes older pending notices of this task,
+        # so an already-answered preview can never be posted after a resume.
+        self._settle_task_notices(task, keep_id=nid)
+        return record, True
+
+    def _settle_task_notices(self, task: dict[str, Any], keep_id: str = "") -> None:
+        """Mark older pending notices of one task as delivered by a newer state."""
+        for nid in list(task.get("notification_ids") or []):
+            nid = str(nid)
+            if not nid or nid == keep_id:
+                continue
+            try:
+                record = self.notifications.load(nid)
+            except (KeyError, ValueError):
+                continue
+            if record.get("status") != "pending":
+                continue
+            record["status"] = "delivered"
+            record["delivered_ts"] = now_ts()
+            record["delivered_via"] = "superseded"
+            self.notifications.save(nid, record)
+
+    def _notice_id_for(self, task: dict[str, Any], outcome: str) -> str:
+        for nid in task.get("notification_ids") or []:
+            try:
+                record = self.notifications.load(str(nid))
+            except (KeyError, ValueError):
+                continue
+            if record.get("outcome") == outcome:
+                return str(nid)
+        return ""
+
+    def _finalize_task(
+        self, task: dict[str, Any], outcome: str, reason: str, *, round_no: int = 0, patch_id: str = ""
+    ) -> dict[str, Any]:
+        """Record the terminal state once; the first final state is never rewritten."""
+        existing = task.get("final")
+        if isinstance(existing, dict) and existing.get("outcome"):
+            return existing
+        final = {
+            "outcome": outcome,
+            "reason": str(reason or ""),
+            "round": int(round_no) + 1,
+            "round_limit": MAX_TASK_ROUNDS,
+            "patch_id": str(patch_id or ""),
+            "recorded_ts": now_ts(),
+        }
+        task["final"] = final
+        return final
+
+    def _stop_task(
+        self,
+        task: dict[str, Any],
+        outcome: str,
+        reason: str,
+        *,
+        round_no: int = 0,
+        patch_id: str = "",
+        event_key: str = "",
+    ) -> dict[str, Any]:
+        """Finalize + notify + save in one place so a stop is recorded exactly once."""
+        final = self._finalize_task(task, outcome, reason, round_no=round_no, patch_id=patch_id)
+        rounds = task.get("rounds") or []
+        if rounds and not rounds[-1].get("final_reason"):
+            rounds[-1]["final_reason"] = str(reason or "")
+            rounds[-1]["updated_ts"] = now_ts()
+        if outcome in (OUTCOME_DONE, OUTCOME_FAILED, OUTCOME_NEEDS_APPROVAL):
+            self._record_notification(
+                task,
+                outcome,
+                reason,
+                event_key=event_key or f"final:{outcome}:{reason}",
+                round_no=round_no,
+                patch_id=patch_id,
+            )
+        task["updated_ts"] = now_ts()
+        self.tasks.save(task["task_id"], task)
+        return final
+
+    def _fail_task_preview(self, patch: dict[str, Any], reason: str) -> None:
+        """A previewed patch died (stale drift): stop the task honestly, recorded once."""
+        task_id = str(patch.get("task_id") or "")
+        if not task_id:
+            return
+        try:
+            task = self.tasks.load(task_id)
+        except (KeyError, ValueError):
+            return
+        if task.get("final"):
+            return
+        rounds = task.get("rounds") or []
+        patch_id = str(patch.get("patch_id") or "")
+        for record in reversed(rounds):
+            if str(record.get("patch_id") or "") == patch_id:
+                record["status"] = "stale"
+                record["stale_reason"] = str(reason or "")
+                record["updated_ts"] = now_ts()
+                break
+        task["status"] = "stale"
+        task.setdefault("events", []).append(
+            {"stage": f"apply_{patch.get('kind')}", "status": "blocked", "reason": str(reason or "")[:120]}
+        )
+        round_no = max(len(rounds) - 1, 0)
+        self._finalize_task(
+            task,
+            OUTCOME_FAILED,
+            f"stale_preview:{str(reason or 'stale')[:100]}",
+            round_no=round_no,
+            patch_id=patch_id,
+        )
+        self._record_notification(
+            task,
+            OUTCOME_FAILED,
+            "stale_preview",
+            event_key=f"final:failed:stale:{patch_id}",
+            round_no=round_no,
+            patch_id=patch_id,
+        )
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
 
-    def generate_patch(self, workspace_id: str, instruction: str, *, max_files: int = 4) -> dict[str, Any]:
-        """Plan, read index-selected files, generate a narrow patch and return its diff."""
-        self._require(workspace_id)
+    @staticmethod
+    def _mark_round_applied(task: dict[str, Any], patch: dict[str, Any]) -> None:
+        patch_id = str(patch.get("patch_id") or "")
+        for record in reversed(list(task.get("rounds") or [])):
+            if str(record.get("patch_id") or "") == patch_id:
+                record["status"] = "applied"
+                record["applied_ts"] = now_ts()
+                record["updated_ts"] = now_ts()
+                break
+
+    def _save_generation_failure(
+        self, task: dict[str, Any], status: str, reason: str, *, round_no: int = 0
+    ) -> None:
+        task["status"] = status
+        task.setdefault("events", []).append({"stage": "generate", "status": "blocked", "reason": reason})
+        self._stop_task(
+            task,
+            OUTCOME_FAILED,
+            str(reason or "generation_failed"),
+            round_no=round_no,
+            event_key=f"final:failed:generate:{status}:{reason}",
+        )
+
+    # -- plan preview before the first generation (gap #5) -------------------
+
+    @staticmethod
+    def _goal_line(instruction: str) -> str:
+        one = " ".join(str(instruction or "").split())
+        if len(one) > 120:
+            one = one[:117].rstrip() + "..."
+        return one
+
+    @staticmethod
+    def _plan_test_label(test_plan: TestPlan) -> str:
+        if test_plan.ready and test_plan.command:
+            return f"{test_plan.toolchain or 'tests'} — {' '.join(test_plan.command)}"[:180]
+        return f"no runnable test command ({test_plan.reason or 'blocked'})"
+
+    def plan_task(self, workspace_id: str, instruction: str, *, max_files: int = 4) -> dict[str, Any]:
+        """Short numbered plan preview before any generation (read-only, no model call).
+
+        Cancelling a plan leaves zero tasks, zero patches, zero workspace writes
+        and zero tests. Approving only starts generation; it never applies.
+        """
+        assessment = self._require_for_job(workspace_id)
         text = str(instruction or "").strip()
         if not text:
             raise ValueError("instruction_required")
         if len(text) > MAX_INSTRUCTION_CHARS:
             raise ValueError("instruction_too_long")
         safe_instruction = scrub_text(text, max_chars=MAX_INSTRUCTION_CHARS)
+        available, reason, label = self.generation.availability()
+        if not available:
+            raise GenerationUnavailable(reason)
+        index = self.workspace_index(workspace_id)
+        relevant = select_relevant_files(
+            index,
+            safe_instruction,
+            lambda rel: self.read_file(workspace_id, rel, max_bytes=256 * 1024),
+            max_files=max_files,
+        )
+        files = [item.relative_path for item in relevant]
+        test_plan = discover_test_plan(assessment.workspace_path, assessment.compatibility)
+        goal = self._goal_line(safe_instruction)
+        test_label = self._plan_test_label(test_plan)
+        steps = [
+            "Read the project index and the listed files (read-only).",
+            "Propose a narrow diff. Nothing is written yet.",
+            "You review each hunk and approve what to apply — every round needs your approval.",
+            f"Run the project tests in the isolated runner ({test_label}).",
+            f"If tests fail: at most {MAX_FIX_ROUNDS} more fix round(s) — "
+            f"{MAX_TASK_ROUNDS} rounds total, {MAX_TASK_MODEL_CALLS} model calls max.",
+        ]
+        plan_id = new_hex_id()
+        lines = [
+            "Plan",
+            f"Goal: {goal}",
+            "Files likely touched: " + (", ".join(files) if files else "(none selected from the index)"),
+            "Steps:",
+            *[f"  {i}. {step}" for i, step in enumerate(steps, start=1)],
+            f"Test that will run: {test_label}",
+            "Approve starts generation only — it does not apply anything.",
+        ]
+        plan = {
+            "plan_id": plan_id,
+            "workspace_id": workspace_id,
+            "instruction": safe_instruction,
+            "goal": goal,
+            "files": files,
+            "steps": steps,
+            "test": {
+                "toolchain": test_plan.toolchain,
+                "command": list(test_plan.command),
+                "ready": bool(test_plan.ready),
+                "reason": test_plan.reason,
+                "label": test_label,
+            },
+            "round_limit": MAX_TASK_ROUNDS,
+            "fix_limit": MAX_FIX_ROUNDS,
+            "model_call_limit": MAX_TASK_MODEL_CALLS,
+            "model_label": label,
+            "text": "\n".join(lines),
+            "state": "pending",
+            "created_ts": now_ts(),
+            "approved_ts": 0.0,
+            "cancelled_ts": 0.0,
+        }
+        self.plans.save(plan_id, plan)
+        return plan
+
+    def approve_plan(self, workspace_id: str, plan_id: str, *, user_confirmed: bool = False) -> dict[str, Any]:
+        """Approve a plan preview: starts the first generation only (never applies)."""
+        if not user_confirmed:
+            raise PermissionError("explicit_plan_approval_required")
+        self._require_for_job(workspace_id)
+        try:
+            plan = self.plans.load(str(plan_id or ""))
+        except (KeyError, ValueError) as exc:
+            raise KeyError("unknown_plan") from exc
+        if plan.get("workspace_id") != workspace_id:
+            raise PermissionError("plan_workspace_mismatch")
+        state = str(plan.get("state") or "")
+        if state == "approved":
+            raise RuntimeError("plan_already_approved")
+        if state == "cancelled":
+            raise RuntimeError("plan_cancelled")
+        if state != "pending":
+            raise RuntimeError("plan_not_pending")
+        plan["state"] = "approved"
+        plan["approved_ts"] = now_ts()
+        self.plans.save(str(plan_id), plan)
+        reply = self.generate_patch(
+            workspace_id, str(plan.get("instruction") or ""), plan_id=str(plan_id)
+        )
+        return {**reply, "plan_id": str(plan_id), "plan_state": "approved"}
+
+    def cancel_plan(self, workspace_id: str, plan_id: str) -> dict[str, Any]:
+        """Cancel a plan preview: zero generation, zero writes, zero tests."""
+        self._require_for_job(workspace_id)
+        try:
+            plan = self.plans.load(str(plan_id or ""))
+        except (KeyError, ValueError) as exc:
+            raise KeyError("unknown_plan") from exc
+        if plan.get("workspace_id") != workspace_id:
+            raise PermissionError("plan_workspace_mismatch")
+        state = str(plan.get("state") or "")
+        if state == "approved":
+            raise RuntimeError("plan_already_approved")
+        if state != "cancelled":
+            plan["state"] = "cancelled"
+            plan["cancelled_ts"] = now_ts()
+            self.plans.save(str(plan_id), plan)
+        return {
+            "plan_id": str(plan_id),
+            "workspace_id": workspace_id,
+            "state": "cancelled",
+            "generated": False,
+            "written": False,
+            "tests_run": False,
+        }
+
+    # -- generation (round 1 + bounded fix rounds) ----------------------------
+
+    def generate_patch(
+        self, workspace_id: str, instruction: str, *, max_files: int = 4, plan_id: str = ""
+    ) -> dict[str, Any]:
+        """Plan, read index-selected files, generate a narrow patch and return its diff."""
+        self._require_for_job(workspace_id)
+        text = str(instruction or "").strip()
+        if not text:
+            raise ValueError("instruction_required")
+        if len(text) > MAX_INSTRUCTION_CHARS:
+            raise ValueError("instruction_too_long")
+        safe_instruction = scrub_text(text, max_chars=MAX_INSTRUCTION_CHARS)
+        approved_plan: dict[str, Any] | None = None
+        if plan_id:
+            try:
+                approved_plan = self.plans.load(str(plan_id))
+            except (KeyError, ValueError):
+                approved_plan = None
+            if (
+                approved_plan is None
+                or approved_plan.get("workspace_id") != workspace_id
+                or approved_plan.get("state") != "approved"
+            ):
+                raise RuntimeError("plan_not_approved")
         available, reason, _label = self.generation.availability()
         if not available:
             raise GenerationUnavailable(reason)
@@ -2971,6 +3347,11 @@ class PocketRuntimeService:
             "instruction": safe_instruction,
             "status": "generating",
             "fix_rounds": 0,
+            "round_limit": MAX_TASK_ROUNDS,
+            "rounds": [],
+            "current_round": 0,
+            "final": None,
+            "notification_ids": [],
             "patch_ids": [],
             "test_job_ids": [],
             "last_test": None,
@@ -2979,6 +3360,8 @@ class PocketRuntimeService:
             "created_ts": now_ts(),
             "updated_ts": now_ts(),
         }
+        if approved_plan is not None:
+            task["plan"] = self._public_plan(approved_plan)
         # Persist the checkpoint before any model call: an app kill mid-generation
         # leaves a visible interrupted task and never a half-written patch.
         self.tasks.save(task["task_id"], task)
@@ -2996,11 +3379,11 @@ class PocketRuntimeService:
         return self._finish_generation(task, outcome, round_no=0, kind="initial")
 
     def generate_fix(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
-        """One bounded fix round fed by the real redacted test failure output."""
-        self._require(workspace_id)
+        """One bounded fix round (up to MAX_TASK_ROUNDS total) from the real redacted failure output."""
+        self._require_for_job(workspace_id)
         task = self._resolve_task(workspace_id, task_id)
-        if int(task.get("fix_rounds") or 0) >= 1:
-            raise GenerationFailed("fix_round_limit_reached")
+        if task.get("final"):
+            raise GenerationFailed("task_already_final")
         last_test = task.get("last_test") or {}
         if last_test.get("status") not in ("failed", "timed_out"):
             raise GenerationFailed("no_failing_test_to_fix")
@@ -3011,14 +3394,36 @@ class PocketRuntimeService:
                 continue
             if existing.get("kind") == "fix" and existing.get("status") == "previewed":
                 raise GenerationFailed("fix_patch_already_pending")
+        rounds = list(task.get("rounds") or [])
+        if not rounds or str(rounds[-1].get("status") or "") != "tested_failed":
+            # The latest proposal is still waiting for approval, or the latest
+            # applied round has not been tested: never fix from a stale failure.
+            raise GenerationFailed("no_failing_test_to_fix")
+        next_round_no = int(task.get("fix_rounds") or 0) + 1
+        last_round_no = int(rounds[-1].get("round_no") or max(len(rounds) - 1, 0))
+        if next_round_no > MAX_FIX_ROUNDS or len(rounds) >= MAX_TASK_ROUNDS:
+            self._stop_task(
+                task, OUTCOME_FAILED, "round_budget_exhausted", round_no=last_round_no,
+                patch_id=str(rounds[-1].get("patch_id") or ""),
+            )
+            raise GenerationFailed("fix_round_limit_reached")
+        if self._task_model_calls(task) >= MAX_TASK_MODEL_CALLS:
+            self._stop_task(
+                task, OUTCOME_FAILED, "model_call_budget_exhausted", round_no=last_round_no,
+                patch_id=str(rounds[-1].get("patch_id") or ""),
+            )
+            raise GenerationFailed("task_model_call_budget_exhausted")
         failure_context = scrub_text(
             f"{last_test.get('stdout_log') or ''}\n{last_test.get('stderr_log') or ''}".strip(),
             max_chars=4000,
         )
         available, reason, _label = self.generation.availability()
         if not available:
+            self._save_generation_failure(
+                task, "fix_generation_unavailable", reason, round_no=next_round_no
+            )
             raise GenerationUnavailable(reason)
-        task["fix_rounds"] = 1
+        task["fix_rounds"] = next_round_no
         task["status"] = "fix_generating"
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
@@ -3029,16 +3434,214 @@ class PocketRuntimeService:
                 str(task.get("instruction") or ""),
                 max_files=4,
                 failure_context=failure_context,
-                round_no=1,
+                round_no=next_round_no,
                 index=index,
             )
         except GenerationUnavailable as exc:
-            self._save_generation_failure(task, "fix_generation_unavailable", exc.code)
+            self._save_generation_failure(
+                task, "fix_generation_unavailable", exc.code, round_no=next_round_no
+            )
             raise
         except GenerationFailed as exc:
-            self._save_generation_failure(task, "fix_failed", exc.code)
+            self._save_generation_failure(task, "fix_failed", exc.code, round_no=next_round_no)
             raise
-        return self._finish_generation(task, outcome, round_no=1, kind="fix")
+        return self._finish_generation(task, outcome, round_no=next_round_no, kind="fix")
+
+    # -- resume + notification delivery state ---------------------------------
+
+    @staticmethod
+    def _public_rounds(task: dict[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for record in task.get("rounds") or []:
+            if not isinstance(record, dict):
+                continue
+            out.append(
+                {
+                    "round": int(record.get("round") or 0),
+                    "kind": str(record.get("kind") or ""),
+                    "status": str(record.get("status") or ""),
+                    "patch_id": str(record.get("patch_id") or ""),
+                    "model_calls": int(record.get("model_calls") or 0),
+                    "error_summary": str(record.get("error_summary") or ""),
+                    "test_status": str(record.get("test_status") or ""),
+                    "final_reason": str(record.get("final_reason") or ""),
+                }
+            )
+        return out
+
+    @staticmethod
+    def _public_plan(plan: Any) -> dict[str, Any] | None:
+        if not isinstance(plan, dict) or not plan:
+            return None
+        return {
+            "plan_id": str(plan.get("plan_id") or ""),
+            "goal": str(plan.get("goal") or ""),
+            "files": list(plan.get("files") or []),
+            "steps": list(plan.get("steps") or []),
+            "test": dict(plan.get("test") or {}),
+            "state": str(plan.get("state") or ""),
+        }
+
+    def _resume_state(self, task: dict[str, Any], workspace_id: str = "") -> dict[str, Any]:
+        rounds = list(task.get("rounds") or [])
+        base: dict[str, Any] = {
+            "workspace_id": str(task.get("workspace_id") or workspace_id),
+            "task_id": str(task.get("task_id") or ""),
+            "status": str(task.get("status") or ""),
+            "round": int(task.get("current_round") or 0) or len(rounds),
+            "round_limit": MAX_TASK_ROUNDS,
+            "fix_rounds": int(task.get("fix_rounds") or 0),
+            "fix_limit": MAX_FIX_ROUNDS,
+            "model_calls": self._task_model_calls(task),
+            "model_call_limit": MAX_TASK_MODEL_CALLS,
+            "test_attempts": int(((task.get("metrics") or {}).get("test_attempts")) or 0),
+            "final": task.get("final"),
+            "plan": self._public_plan(task.get("plan")),
+            "test_summary": task.get("last_test_summary") or None,
+            "rounds": self._public_rounds(task),
+        }
+        final = task.get("final")
+        if isinstance(final, dict) and final.get("outcome"):
+            return {
+                **base, "state": "final", "next_action": "none",
+                "reason": str(final.get("reason") or ""), "patch_id": "",
+            }
+        status = str(task.get("status") or "")
+        if status in ("interrupted", "generating", "fix_generating", "planning"):
+            return {
+                **base, "state": "interrupted", "next_action": "generate",
+                "reason": "interrupted_before_proposal", "patch_id": "",
+            }
+        if not rounds:
+            return {
+                **base, "state": status or "no_round", "next_action": "none",
+                "reason": "no_round_recorded", "patch_id": "",
+            }
+        last = rounds[-1] if isinstance(rounds[-1], dict) else {}
+        patch_id = str(last.get("patch_id") or "")
+        try:
+            patch = self.patches.load(patch_id) if patch_id else None
+        except (KeyError, ValueError):
+            patch = None
+        patch_status = str((patch or {}).get("status") or "")
+        last_status = str(last.get("status") or "")
+        if patch_status == "previewed":
+            return {
+                **base, "state": "awaiting_approval", "next_action": "await_hunk_approval",
+                "reason": "patch_previewed", "patch_id": patch_id,
+            }
+        if patch_status == "stale":
+            return {
+                **base, "state": "stale", "next_action": "none",
+                "reason": str(last.get("stale_reason") or "stale"), "patch_id": patch_id,
+            }
+        if patch_status == "rejected":
+            return {
+                **base, "state": "rejected", "next_action": "none",
+                "reason": "patch_rejected", "patch_id": patch_id,
+            }
+        if patch_status == "applied_unverified":
+            return {
+                **base, "state": "unverified", "next_action": "none",
+                "reason": "postcondition_verification_failed", "patch_id": patch_id,
+            }
+        if last_status == "tested_failed" and patch_status == "applied":
+            if int(task.get("fix_rounds") or 0) >= MAX_FIX_ROUNDS or len(rounds) >= MAX_TASK_ROUNDS:
+                return {
+                    **base, "state": "failed", "next_action": "none",
+                    "reason": "round_budget_exhausted", "patch_id": patch_id,
+                }
+            if self._task_model_calls(task) >= MAX_TASK_MODEL_CALLS:
+                return {
+                    **base, "state": "failed", "next_action": "none",
+                    "reason": "model_call_budget_exhausted", "patch_id": patch_id,
+                }
+            return {
+                **base, "state": "ready_for_fix", "next_action": "fix",
+                "reason": "failing_test_recorded", "patch_id": patch_id,
+            }
+        if patch_status == "applied":
+            if last_status == "tested_passed":
+                return {
+                    **base, "state": "final", "next_action": "none",
+                    "reason": "tests_passed", "patch_id": patch_id,
+                }
+            return {
+                **base, "state": "awaiting_tests", "next_action": "run_tests",
+                "reason": "patch_applied_untested", "patch_id": patch_id,
+            }
+        return {
+            **base, "state": status or "unknown", "next_action": "none",
+            "reason": "no_resume_action", "patch_id": patch_id,
+        }
+
+    def resume_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
+        """Checkpoint-derived resume point: which round and which next action; never replays one."""
+        self._require_for_job(workspace_id)
+        self._mark_interrupted(workspace_id)
+        task = self._resolve_task(workspace_id, task_id)
+        return self._resume_state(task, workspace_id)
+
+    def workspace_card(self, workspace_id: str) -> PocketInspectionCard:
+        """Recovered inspection card for an on-disk workspace (tap-to-result after an app kill)."""
+        assessment = self._require_for_job(workspace_id)
+        return self._to_card(assessment)
+
+    def _notice_still_current(self, record: dict[str, Any]) -> bool:
+        """A queued preview notice is only valid while its patch still awaits approval."""
+        reason = str(record.get("reason") or "")
+        patch_id = str(record.get("patch_id") or "")
+        if reason == "awaiting_hunk_approval" and patch_id:
+            try:
+                patch = self.patches.load(patch_id)
+            except (KeyError, ValueError):
+                return False
+            return patch.get("status") == "previewed"
+        return True
+
+    def _supersede_notice(self, record: dict[str, Any]) -> None:
+        nid = str(record.get("notification_id") or "")
+        if not nid:
+            return
+        record["status"] = "delivered"
+        record["delivered_ts"] = now_ts()
+        record["delivered_via"] = "superseded"
+        self.notifications.save(nid, record)
+
+    def pending_notifications(self, workspace_id: str = "") -> list[dict[str, Any]]:
+        """Undelivered completion notifications, oldest first (delivered ones never return)."""
+        items: list[dict[str, Any]] = []
+        for record in self.notifications.all_items():
+            if record.get("status") != "pending":
+                continue
+            if workspace_id and record.get("workspace_id") != workspace_id:
+                continue
+            if not self._notice_still_current(record):
+                # The preview was applied or died through another path since it
+                # was queued: never post a notice for a state that already moved on.
+                self._supersede_notice(record)
+                continue
+            items.append(public_notification(record))
+        items.sort(key=lambda r: float(r.get("created_ts") or 0.0))
+        return items
+
+    _NOTIFICATION_VIA = frozenset({"posted", "foreground_result", "permission_denied", "disabled"})
+
+    def mark_notification_delivered(self, notification_id: str, *, via: str = "posted") -> dict[str, Any]:
+        """Mark one notification handled (posted or honestly suppressed). Idempotent."""
+        if via not in self._NOTIFICATION_VIA:
+            raise ValueError("invalid_notification_delivery")
+        try:
+            record = self.notifications.load(str(notification_id or ""))
+        except (KeyError, ValueError) as exc:
+            raise KeyError("unknown_notification") from exc
+        already = record.get("status") == "delivered"
+        if not already:
+            record["status"] = "delivered"
+            record["delivered_ts"] = now_ts()
+            record["delivered_via"] = via
+            self.notifications.save(str(notification_id), record)
+        return {**public_notification(record), "already_delivered": already}
 
     @staticmethod
     def _patch_files(patch: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3062,6 +3665,11 @@ class PocketRuntimeService:
     def _mark_stale(self, patch_id: str, patch: dict[str, Any]) -> None:
         patch["status"] = "stale"
         self.patches.save(str(patch_id), patch)
+
+    def _stale_preview(self, patch_id: str, patch: dict[str, Any], reason: str) -> None:
+        """Mark a preview stale and stop its task honestly (final + notice, once)."""
+        self._mark_stale(str(patch_id), patch)
+        self._fail_task_preview(patch, reason)
 
     def approve_patch(
         self,
@@ -3102,7 +3710,7 @@ class PocketRuntimeService:
                 binding["is_git"]
                 and (base_branch != binding["branch"] or base_head != binding["head"])
             ):
-                self._mark_stale(patch_id, patch)
+                self._stale_preview(patch_id, patch, "edit_conflict_branch_or_head_changed_since_preview")
                 raise RuntimeError("edit_conflict_branch_or_head_changed_since_preview")
         # Stale check 2: the exact reviewed file set and diffs are unchanged.
         expected_edits: list[dict[str, str]] = []
@@ -3112,16 +3720,16 @@ class PocketRuntimeService:
             try:
                 old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
             except (OSError, ValueError, KeyError):
-                self._mark_stale(patch_id, patch)
+                self._stale_preview(patch_id, patch, "edit_conflict_file_changed_since_preview")
                 raise RuntimeError("edit_conflict_file_changed_since_preview")
             if old_sha != f.get("old_sha256") or new_sha != f.get("new_sha256"):
-                self._mark_stale(patch_id, patch)
+                self._stale_preview(patch_id, patch, "edit_conflict_file_changed_since_preview")
                 raise RuntimeError("edit_conflict_file_changed_since_preview")
             expected_edits.append(
                 {"relative_path": rel, "replacement": replacement, "expected_sha256": old_sha}
             )
         if "diff_sha256" in patch and self._diff_digest(files) != patch.get("diff_sha256"):
-            self._mark_stale(patch_id, patch)
+            self._stale_preview(patch_id, patch, "edit_conflict_diff_changed_since_preview")
             raise RuntimeError("edit_conflict_diff_changed_since_preview")
         undo_context: dict[str, Any] = {
             "source": "patch",
@@ -3146,7 +3754,7 @@ class PocketRuntimeService:
             )
         except RuntimeError as exc:
             if "edit_conflict" in str(exc):
-                self._mark_stale(patch_id, patch)
+                self._stale_preview(patch_id, patch, str(exc))
             raise
         assessment = self._require(workspace_id)
         index = self.indexes.load(workspace_id) or {}
@@ -3208,6 +3816,8 @@ class PocketRuntimeService:
             # apply_edits resets run approval by design: modified code needs a
             # fresh explicit approval before the test runner may execute it.
             task["status"] = "fix_applied" if patch.get("kind") == "fix" else "applied"
+            self._mark_round_applied(task, patch)
+            self._settle_task_notices(task)
             task["updated_ts"] = now_ts()
             self.tasks.save(task["task_id"], task)
         first = files[0]
@@ -3258,6 +3868,20 @@ class PocketRuntimeService:
                 )
                 if str(task.get("latest_patch_id") or "") == str(patch_id):
                     task["status"] = "patch_rejected"
+                rounds = task.get("rounds") or []
+                for record in reversed(rounds):
+                    if isinstance(record, dict) and str(record.get("patch_id") or "") == str(patch_id):
+                        record["status"] = "rejected"
+                        record["updated_ts"] = now_ts()
+                        break
+                # A user rejection is a deliberate stop, not background completion:
+                # the terminal state is recorded once and no notification is queued.
+                if task.get("final") is None:
+                    self._finalize_task(
+                        task, "stopped", "patch_rejected",
+                        round_no=max(len(rounds) - 1, 0), patch_id=str(patch_id),
+                    )
+                self._settle_task_notices(task)
                 task["updated_ts"] = now_ts()
                 self.tasks.save(task["task_id"], task)
         return {
@@ -3516,7 +4140,7 @@ class PocketRuntimeService:
             selection = {}
 
         def fail_stale(reason: str) -> None:
-            self._mark_stale(str(patch_id), patch)
+            self._stale_preview(str(patch_id), patch, reason)
             raise RuntimeError(reason)
 
         # Stale check 1: the exact reviewed file set and diffs are unchanged.
@@ -3726,6 +4350,8 @@ class PocketRuntimeService:
                 }
             )
             task["status"] = "fix_applied" if patch.get("kind") == "fix" else "applied"
+            self._mark_round_applied(task, patch)
+            self._settle_task_notices(task)
             task["updated_ts"] = now_ts()
             self.tasks.save(task["task_id"], task)
         first = planned[0]
@@ -4027,6 +4653,22 @@ class PocketRuntimeService:
             "denied_attempts": {},
         }
 
+    def _applied_round_for_test(self, task: dict[str, Any]) -> dict[str, Any] | None:
+        """Newest round whose patch is applied: the code a test run actually tested."""
+        for record in reversed(list(task.get("rounds") or [])):
+            if not isinstance(record, dict):
+                continue
+            pid = str(record.get("patch_id") or "")
+            if not pid:
+                continue
+            try:
+                patch = self.patches.load(pid)
+            except (KeyError, ValueError):
+                continue
+            if patch.get("status") == "applied":
+                return record
+        return None
+
     def _record_task_test(self, task_id: str, reply: dict[str, Any]) -> None:
         if not task_id:
             return
@@ -4057,23 +4699,91 @@ class PocketRuntimeService:
             if reply["job_id"] not in ids:
                 ids.append(reply["job_id"])
         status = str(reply.get("status") or "")
+        summary = test_summary(reply)
+        reply["summary"] = summary
+        task["last_test_summary"] = summary
+        rounds = task.setdefault("rounds", [])
         task.setdefault("events", [])
+        round_record = (
+            self._applied_round_for_test(task)
+            if status in ("passed", "failed", "timed_out", "killed")
+            else None
+        )
         if status == "passed":
             task["status"] = "tests_passed"
             task["events"].append({"stage": "test", "status": "passed"})
+            rn = int((round_record or {}).get("round_no") or max(len(rounds) - 1, 0))
+            pid = str((round_record or {}).get("patch_id") or "")
+            if round_record is not None:
+                round_record["status"] = "tested_passed"
+                round_record["test_status"] = "passed"
+                round_record["error_summary"] = ""
+                round_record["error_fingerprint"] = ""
+                round_record["updated_ts"] = now_ts()
+            if task.get("final") is None:
+                self._stop_task(
+                    task, OUTCOME_DONE, "tests_passed",
+                    round_no=rn, patch_id=pid, event_key=f"passed:{pid or rn}",
+                )
+            else:
+                # Duplicate completion event: keep the existing done notice.
+                self._settle_task_notices(task, keep_id=self._notice_id_for(task, OUTCOME_DONE))
         elif status in ("failed", "timed_out", "killed"):
             task["status"] = "tests_failed"
             task["events"].append({"stage": "test", "status": "failed", "reason": status})
+            previous_fingerprints = [
+                str(r.get("error_fingerprint") or "")
+                for r in rounds
+                if r is not round_record and isinstance(r, dict)
+            ]
+            if round_record is not None:
+                round_record["status"] = "tested_failed"
+                round_record["test_status"] = status
+                round_record["error_summary"] = str(summary.get("one_line") or "")
+                round_record["error_fingerprint"] = error_fingerprint(
+                    reply, str(summary.get("one_line") or "")
+                )
+                round_record["updated_ts"] = now_ts()
+            decision = failure_stop_decision(task, reply, summary, previous_fingerprints)
+            if decision.get("stop") and task.get("final") is None:
+                rn = int((round_record or {}).get("round_no") or max(len(rounds) - 1, 0))
+                pid = str((round_record or {}).get("patch_id") or "")
+                self._stop_task(
+                    task, OUTCOME_FAILED, str(decision["reason"]),
+                    round_no=rn, patch_id=pid,
+                )
+            elif decision.get("stop"):
+                self._settle_task_notices(task, keep_id=self._notice_id_for(task, OUTCOME_FAILED))
+            else:
+                # A recorded failure with rounds left is an intermediate state:
+                # no final notice, and older notices are already answered.
+                self._settle_task_notices(task)
         elif status == "blocked":
             task["status"] = "tests_blocked"
-            task["events"].append({"stage": "test", "status": "blocked", "reason": reply.get("reason", "")})
+            reason = str(reply.get("reason") or "")
+            task["events"].append({"stage": "test", "status": "blocked", "reason": reason})
+            rn = int((rounds[-1] or {}).get("round_no") or 0) if rounds else 0
+            pid = str((rounds[-1] or {}).get("patch_id") or "") if rounds else ""
+            if reason == "explicit_user_approval_required_before_run":
+                self._record_notification(
+                    task, OUTCOME_NEEDS_APPROVAL, "run_approval_required",
+                    event_key=f"run_approval:{pid or rn}", round_no=rn, patch_id=pid,
+                )
+            elif task.get("final") is None:
+                self._stop_task(
+                    task, OUTCOME_FAILED, "tests_blocked",
+                    round_no=rn, patch_id=pid,
+                    event_key=f"final:failed:tests_blocked:{pid or rn}",
+                )
         elif status == "paused":
             task["status"] = "tests_paused"
         elif status == "stopped":
             task["status"] = "tests_stopped"
         if status in ("passed", "failed", "timed_out", "killed", "blocked"):
-            durations = task.setdefault("metrics", {}).setdefault("test_durations_seconds", [])
+            metrics = task.setdefault("metrics", {})
+            durations = metrics.setdefault("test_durations_seconds", [])
             durations.append(round(float(reply.get("duration_seconds") or 0.0), 4))
+            metrics["test_attempts"] = int(metrics.get("test_attempts") or 0) + 1
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
 
@@ -4523,7 +5233,7 @@ class PocketRuntimeService:
         agent_id: str = "",
         task_id: str = "",
     ) -> dict[str, Any]:
-        assessment = self._require(workspace_id)
+        assessment = self._require_for_job(workspace_id)
         resolved_task = str(task_id or "")
         if not resolved_task:
             latest = self.tasks.latest_for_workspace(workspace_id)
@@ -4592,7 +5302,7 @@ class PocketRuntimeService:
         return {"job": self._job_dict(final), "test": reply}
 
     def report_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
-        self._require(workspace_id)
+        self._require_for_job(workspace_id)
         try:
             task = self._resolve_task(workspace_id, task_id)
         except KeyError:
@@ -4639,7 +5349,16 @@ class PocketRuntimeService:
             "instruction": str(task.get("instruction") or ""),
             "status": str(task.get("status") or ""),
             "fix_rounds": int(task.get("fix_rounds") or 0),
-            "fix_limit": 1,
+            "fix_limit": MAX_FIX_ROUNDS,
+            "round_limit": MAX_TASK_ROUNDS,
+            "current_round": int(task.get("current_round") or 0),
+            "rounds": self._public_rounds(task),
+            "final": task.get("final"),
+            "plan": self._public_plan(task.get("plan")),
+            "model_call_limit": MAX_TASK_MODEL_CALLS,
+            "test_attempts": int(((task.get("metrics") or {}).get("test_attempts")) or 0),
+            "test_summary": task.get("last_test_summary") or None,
+            "resume": self._resume_state(task, workspace_id),
             "latest_patch_id": str(task.get("latest_patch_id") or ""),
             "patch_ids": list(task.get("patch_ids") or []),
             "passed": passed,

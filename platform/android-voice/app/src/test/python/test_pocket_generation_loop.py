@@ -675,7 +675,7 @@ class TestBackgroundTestRunner(_Base):
 
 
 class TestFixLoopAndReport(_Base):
-    def test_one_bounded_fix_round_from_real_failure_output(self) -> None:
+    def test_bounded_fix_rounds_from_real_failure_output(self) -> None:
         src = _write(
             self.root / "src",
             {
@@ -728,10 +728,11 @@ class TestFixLoopAndReport(_Base):
         self.assertIn("AssertionError", model.seen[-1])  # real failure output fed back
         # Still not applied before approval.
         self.assertEqual(svc.read_file(wid, "app/logic.py")[0], "def value():\n    return 3\n")
-        # Fix round is bounded to exactly one.
+        # A second fix cannot be requested while the first fix patch is still
+        # waiting for its own hunk approval (no round auto-applies).
         with self.assertRaises(GenerationFailed) as ctx:
             svc.generate_fix(wid, task_id)
-        self.assertEqual(ctx.exception.code, "fix_round_limit_reached")
+        self.assertEqual(ctx.exception.code, "fix_patch_already_pending")
 
         fixed = svc.approve_patch(wid, fix["patch_id"], user_confirmed=True)
         self.assertTrue(fixed["verified"])
@@ -745,6 +746,9 @@ class TestFixLoopAndReport(_Base):
         report = svc.report_task(wid, task_id)
         self.assertEqual(report["status"], "tests_passed")
         self.assertEqual(report["fix_rounds"], 1)
+        self.assertEqual(report["fix_limit"], 2)
+        self.assertEqual(report["round_limit"], 3)
+        self.assertEqual(report["final"]["outcome"], "done")
         self.assertEqual(report["tests"]["status"], "passed")
         passed_stages = [row["stage"] for row in report["passed"]]
         self.assertIn("generate_initial", passed_stages)
@@ -991,12 +995,17 @@ class TestKotlinAndDocsWiring(unittest.TestCase):
             self.assertIn(fn, runtime, fn)
         activity = (root / "java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt").read_text(encoding="utf-8")
         for needle in (
-            "pocketGeneratePatch(",
+            "pocketPlanTask(",
+            "pocketApprovePlan(",
+            "pocketCancelPlan(",
             "pocketApprovePatch(",
             "pocketRunTests(",
             "pocketTaskFix(",
             "pocketTaskStatus(",
             "pocketTestControl(",
+            "pocketResumeTask(",
+            "pocketNotificationsPending(",
+            "pocketMarkNotification(",
         ):
             self.assertIn(needle, activity, needle)
         layout = (root / "res/layout/activity_pocket_runtime.xml").read_text(encoding="utf-8")

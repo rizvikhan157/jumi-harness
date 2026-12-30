@@ -5985,6 +5985,9 @@ def _pocket_generation_reply(reply):
         "task_id": str(reply.get("task_id") or ""),
         "patch_id": str(reply.get("patch_id") or ""),
         "status": str(reply.get("status") or ""),
+        "round_no": int(reply.get("round_no") or 0),
+        "plan_id": str(reply.get("plan_id") or ""),
+        "plan_state": str(reply.get("plan_state") or ""),
         "diff_text": str(reply.get("diff_text") or ""),
         "branch": str(reply.get("base_branch") or ""),
         "head": str(reply.get("base_head") or ""),
@@ -5996,6 +5999,68 @@ def _pocket_generation_reply(reply):
             )
         ),
     }
+
+
+def pocket_plan_task(workspace_id, instruction):
+    """Pre-generation plan preview: goal, files likely touched, steps, test (read-only, no model call)."""
+    try:
+        plan = _ensure_hub().pocket.plan_task(str(workspace_id or ""), str(instruction or ""))
+        scrub_obj = _pocket_scrub()
+        safe = scrub_obj(plan)
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "plan_id": str(plan.get("plan_id") or ""),
+            "plan_state": str(plan.get("state") or ""),
+            "plan_text": str(plan.get("text") or ""),
+            "plan_json": json.dumps(safe),
+            "status": "plan_ready",
+            "files_json": json.dumps(safe.get("files") or []),
+            "state_text": json.dumps(
+                {
+                    "plan_id": str(plan.get("plan_id") or ""),
+                    "goal": str(plan.get("goal") or ""),
+                    "files": list(plan.get("files") or []),
+                    "test": dict(plan.get("test") or {}),
+                    "round_limit": int(plan.get("round_limit") or 0),
+                    "fix_limit": int(plan.get("fix_limit") or 0),
+                    "model_call_limit": int(plan.get("model_call_limit") or 0),
+                    "state": str(plan.get("state") or ""),
+                }
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001 - boundary never raises
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_approve_plan(workspace_id, plan_id, user_confirmed):
+    """Approve a plan preview: starts the first generation only (never applies, never runs tests)."""
+    try:
+        reply = _ensure_hub().pocket.approve_plan(
+            str(workspace_id or ""), str(plan_id or ""), user_confirmed=_bool_arg(user_confirmed)
+        )
+        return _pocket_generation_reply(reply)
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_cancel_plan(workspace_id, plan_id):
+    """Cancel a plan preview: zero generation, zero writes, zero tests."""
+    try:
+        reply = _ensure_hub().pocket.cancel_plan(str(workspace_id or ""), str(plan_id or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "plan_id": str(reply.get("plan_id") or ""),
+            "plan_state": str(reply.get("state") or "cancelled"),
+            "status": "plan_cancelled",
+            "files_json": json.dumps(_pocket_scrub()(reply)),
+            "state_text": json.dumps(_pocket_scrub()(reply)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
 
 
 def pocket_reject_patch(workspace_id, patch_id):
@@ -6303,6 +6368,7 @@ def pocket_run_tests(workspace_id, timeout_seconds="", agent_id=""):
             "duration_seconds": float(reply.get("duration_seconds") or 0.0),
             "timed_out": bool(reply.get("timed_out", False)),
             "job_id": str(reply.get("job_id") or ""),
+            "test_summary": json.dumps(scrub_obj(reply.get("summary") or {})),
             "files_json": json.dumps(
                 {
                     "toolchain": str(reply.get("toolchain") or ""),
@@ -6339,6 +6405,7 @@ def pocket_test_control(workspace_id, action, job_id=""):
             "workspace_id": str(workspace_id or ""),
             "status": str(test.get("status") or ""),
             "test_status": str(test.get("status") or ""),
+            "test_summary": json.dumps(scrub_obj(test.get("summary") or {})),
             "job_id": str(job.get("job_id") or ""),
             "files_json": json.dumps(
                 {
@@ -6368,6 +6435,7 @@ def pocket_task_status(workspace_id, task_id=""):
             "workspace_id": str(workspace_id or ""),
             "task_id": str(report.get("task_id") or ""),
             "status": status,
+            "test_summary": json.dumps(scrub_obj(report.get("test_summary") or {})),
             "files_json": json.dumps(scrub_obj(report)),
             "state_text": json.dumps(
                 scrub_obj(
@@ -6378,6 +6446,15 @@ def pocket_task_status(workspace_id, task_id=""):
                             "task_id",
                             "fix_rounds",
                             "fix_limit",
+                            "round_limit",
+                            "current_round",
+                            "rounds",
+                            "final",
+                            "plan",
+                            "model_call_limit",
+                            "test_attempts",
+                            "test_summary",
+                            "resume",
                             "tests",
                             "test_duration_seconds",
                             "generation",
@@ -6388,6 +6465,99 @@ def pocket_task_status(workspace_id, task_id=""):
                     }
                 )
             ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_workspace_card(workspace_id):
+    """Recovered inspection card for a workspace that already exists on disk (no network)."""
+    try:
+        card = _ensure_hub().pocket.workspace_card(str(workspace_id or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": card.workspace_id,
+            "source_label": card.source_label,
+            "category": card.category,
+            "support_level": card.support_level,
+            "detected_languages_json": json.dumps(list(card.detected_languages)),
+            "detected_dependencies_json": json.dumps(list(card.detected_dependencies)),
+            "compatibility_reason": card.compatibility_reason,
+            "security_overall_severity": card.security_overall_severity,
+            "security_findings_json": json.dumps(list(card.security_findings)),
+            "can_run": bool(card.can_run),
+            "block_reason": card.block_reason,
+            "network_policy": card.network_policy,
+            "personal_memory_access": bool(card.personal_memory_access),
+            "credentials_access": bool(card.credentials_access),
+            "source_mode": card.source_mode,
+            "clone_state": card.clone_state,
+            "history_available": bool(card.history_available),
+            "index_files": int(card.index_files),
+            "branch": card.branch,
+            "head": card.head,
+            "job_id": card.job_id,
+            "pacing_state": card.pacing_state,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_resume_task(workspace_id, task_id=""):
+    """Checkpoint-derived resume point after an app kill: round + next action, no replay."""
+    try:
+        state = _ensure_hub().pocket.resume_task(str(workspace_id or ""), str(task_id or ""))
+        scrub_obj = _pocket_scrub()
+        safe = scrub_obj(state)
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(state.get("workspace_id") or workspace_id or ""),
+            "task_id": str(state.get("task_id") or ""),
+            "status": str(state.get("state") or ""),
+            "patch_id": str(state.get("patch_id") or ""),
+            "resume_action": str(state.get("next_action") or ""),
+            "round_no": max(int(state.get("round") or 1) - 1, 0),
+            "files_json": json.dumps(safe),
+            "state_text": json.dumps(safe),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_notifications_pending():
+    """Pending completion notifications (plain words only), oldest first."""
+    try:
+        items = _ensure_hub().pocket.pending_notifications()
+        safe = _pocket_scrub()(items)
+        return {
+            "ok": True,
+            "reason": "",
+            "status": "ok",
+            "notices_json": json.dumps(safe),
+            "state_text": json.dumps({"pending": len(safe)}),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_mark_notification(notification_id, via="posted"):
+    """Mark one completion notification handled: posted / foreground_result / permission_denied / disabled."""
+    try:
+        reply = _ensure_hub().pocket.mark_notification_delivered(
+            str(notification_id or ""), via=str(via or "posted")
+        )
+        scrub_obj = _pocket_scrub()
+        safe = scrub_obj(reply)
+        return {
+            "ok": True,
+            "reason": "",
+            "status": str(reply.get("status") or ""),
+            "notice_id": str(reply.get("notification_id") or ""),
+            "delivered_via": str(reply.get("delivered_via") or ""),
+            "files_json": json.dumps(safe),
+            "state_text": json.dumps(safe),
         }
     except Exception as exc:  # noqa: BLE001
         return _hub_fail(_pocket_error_code(exc))

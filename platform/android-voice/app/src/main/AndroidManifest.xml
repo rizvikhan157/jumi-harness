@@ -138,9 +138,12 @@
              Activities are internal-only (not exported); no new permission is added.
              The AccessibilityService below remains disabled until the user enables
              it in Android Settings. -->
+        <!-- singleTop: a completion-notification tap reuses an open Activity via
+             onNewIntent instead of stacking a second copy. Not exported. -->
         <activity
             android:name=".pocketruntime.PocketRuntimeActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:launchMode="singleTop" />
         <!-- Isolated runner for untrusted cloned-project tests. Android runs
              this service under a unique isolated UID with NO permissions of its
              own (no INTERNET) and no access to Jumi's app-private storage; data

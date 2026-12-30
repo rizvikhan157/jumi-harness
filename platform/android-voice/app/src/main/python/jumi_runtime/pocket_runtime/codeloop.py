@@ -11,6 +11,7 @@ unavailable, never faked.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .secretfree import scrub_text
 from .tool_schema import (
     GENERATION_TOOL_DOCS,
     GENERATION_TOOL_SPECS,
@@ -36,6 +38,22 @@ MAX_INSTRUCTION_CHARS = 2000
 MAX_FAILURE_CONTEXT_CHARS = 4000
 MAX_PROPOSED_FILES = 8
 MAX_REPLACEMENT_BYTES = 256 * 1024
+# Bounded Codes loop (pattern-only): one task proposes at most MAX_TASK_ROUNDS
+# times (round 1 = initial proposal, rounds 2..3 = fix rounds), spends at most
+# MAX_TASK_MODEL_CALLS model calls, and stops early on a repeated identical
+# failure. The loop is stepped by explicit user approvals between rounds, so
+# there is no auto-apply and no unattended retry here.
+MAX_TASK_ROUNDS = 3
+MAX_FIX_ROUNDS = MAX_TASK_ROUNDS - 1
+MAX_TASK_MODEL_CALLS = 12
+MAX_ERROR_LINE_CHARS = 140
+MAX_TEST_SUMMARY_CHARS = 160
+MAX_TEST_DETAIL_CHARS = 2000
+_FAILURE_LINE_RE = re.compile(
+    r"(?:AssertionError|\b[A-Za-z_]*Error\b|\b[A-Za-z_]*Exception\b|fatal:|FAILED|FAIL\b|ERROR\b)",
+    re.IGNORECASE,
+)
+_SPECIFIC_FAILURE_RE = re.compile(r"(?:AssertionError|\b[A-Za-z_]*Error\b|\b[A-Za-z_]*Exception\b|fatal:)")
 _ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
 
 
@@ -164,6 +182,107 @@ def select_relevant_files(
         if len(out) >= cap:
             break
     return out
+
+
+def _clean_line(text: str, max_chars: int) -> str:
+    return scrub_text(" ".join(str(text or "").split()), max_chars=max_chars)[:max_chars]
+
+
+def one_line_failure(reply: dict[str, Any]) -> str:
+    """First meaningful failure line from a real test run, scrubbed and bounded."""
+    status = str(reply.get("status") or "")
+    logs = f"{reply.get('stdout_log') or ''}\n{reply.get('stderr_log') or ''}"
+    lines = [
+        raw.strip()
+        for raw in logs.splitlines()
+        if raw.strip() and not raw.strip().startswith(('File "', "Traceback", "-----", "====", "..."))
+    ]
+    line = ""
+    for text in lines:
+        if _SPECIFIC_FAILURE_RE.search(text):
+            line = text
+            break
+    if not line:
+        for text in lines:
+            if _FAILURE_LINE_RE.search(text):
+                line = text
+                break
+    if not line:
+        line = lines[-1] if lines else ""
+    if not line:
+        line = str(reply.get("reason") or "") or status or "failed"
+    return _clean_line(line, MAX_ERROR_LINE_CHARS)
+
+
+def error_fingerprint(reply: dict[str, Any], one_line: str = "") -> str:
+    """Stable id for one failure so an identical repeat stops the loop early."""
+    key = "|".join(
+        (
+            str(reply.get("status") or ""),
+            str(reply.get("exit_code")),
+            " ".join(str(one_line or "").lower().split()),
+        )
+    )
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def test_summary(reply: dict[str, Any]) -> dict[str, Any]:
+    """Simple-first test result: pass/fail + one-line reason, bounded details."""
+    status = str(reply.get("status") or "failed")
+    one_line = ""
+    if status == "passed":
+        label, line = "Passed", "All project tests passed."
+    elif status == "failed":
+        one_line = one_line_failure(reply)
+        label, line = "Failed", f"Tests failed: {one_line}"
+    elif status == "timed_out":
+        label, line = "Failed", "Tests timed out."
+    elif status == "killed":
+        label, line = "Failed", "Tests were stopped before finishing."
+    elif status == "blocked":
+        label, line = "Blocked", f"Tests did not run: {str(reply.get('reason') or 'blocked')}"
+    elif status == "paused":
+        label, line = "Paused", "Tests are paused."
+    elif status == "stopped":
+        label, line = "Stopped", "Tests were stopped by you."
+    else:
+        label, line = status.capitalize() or "Unknown", status or "unknown"
+    logs = f"{reply.get('stdout_log') or ''}\n{reply.get('stderr_log') or ''}".strip()
+    return {
+        "status": status,
+        "label": label,
+        "one_line": _clean_line(line, MAX_TEST_SUMMARY_CHARS),
+        "reason": str(reply.get("reason") or ""),
+        "details_bounded": scrub_text(logs, max_chars=MAX_TEST_DETAIL_CHARS) if logs else "",
+        "details_characters": len(logs),
+        "details_truncated": len(logs) > MAX_TEST_DETAIL_CHARS,
+    }
+
+
+def failure_stop_decision(
+    task: dict[str, Any],
+    reply: dict[str, Any],
+    summary: dict[str, Any],
+    previous_fingerprints: list[str] | None = None,
+) -> dict[str, Any]:
+    """Hard stop rules after a failing test run: repeated error, model-call budget, round budget."""
+    rounds = list(task.get("rounds") or [])
+    used = len(rounds)
+    spent = int(((task.get("metrics") or {}).get("generation_model_calls")) or 0)
+    fingerprint = error_fingerprint(reply, str(summary.get("one_line") or ""))
+    previous = {str(fp) for fp in (previous_fingerprints or []) if fp}
+    if fingerprint and fingerprint in previous:
+        return {"stop": True, "outcome": "failed", "reason": "repeated_error", "fingerprint": fingerprint}
+    if spent >= MAX_TASK_MODEL_CALLS:
+        return {
+            "stop": True,
+            "outcome": "failed",
+            "reason": "model_call_budget_exhausted",
+            "fingerprint": fingerprint,
+        }
+    if used >= MAX_TASK_ROUNDS or int(task.get("fix_rounds") or 0) >= MAX_FIX_ROUNDS:
+        return {"stop": True, "outcome": "failed", "reason": "round_budget_exhausted", "fingerprint": fingerprint}
+    return {"stop": False, "outcome": "", "reason": "fix_round_available", "fingerprint": fingerprint}
 
 
 def parse_model_proposal(proposal: Any) -> tuple[dict[str, Any] | None, str]:
@@ -555,6 +674,14 @@ class PatchStore(_JsonStore):
 
 class TaskStore(_JsonStore):
     pass
+
+
+class PlanStore(_JsonStore):
+    """Pre-generation plan previews (gap #5), keyed by plan_id."""
+
+
+class NotificationStore(_JsonStore):
+    """Completion notifications (gap #4), keyed by deterministic notification_id."""
 
 
 def new_hex_id() -> str:

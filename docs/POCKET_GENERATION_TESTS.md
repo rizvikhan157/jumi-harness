@@ -54,9 +54,15 @@ Flow for a compatible cloned project:
    executed twice. Each job writes only to its own `_state/testruns/<job_id>/`
    directory and carries its `agent_id`, which keeps per-agent runs isolated.
 8. **Fix loop** — a failed/timed-out test run feeds its real (secret-redacted)
-   output back into **one** bounded fix generation round. A second fix is
-   refused with `fix_round_limit_reached`. After the fix is approved and applied
-   the test job is re-run only after a fresh explicit run approval.
+   output back into a bounded fix generation round. Since gap #5 the budget is
+   **3 rounds total** (initial + 2 fix rounds, `MAX_FIX_ROUNDS = 2`) with a
+   hard 12 model-call cap and early stops (repeated identical error, stale
+   preview, tests blocked); every round needs its own hunk approval and a
+   fresh explicit run approval, and further fixes are refused with
+   `task_already_final` / `fix_round_limit_reached` /
+   `task_model_call_budget_exhausted`. A plan preview (goal, files, steps,
+   test) precedes the first generation and can be cancelled with zero
+   generation/writes/tests. See `docs/COMPLETION_NOTIFY_AND_ROUND_LOOP.md`.
 9. **Honest report** — `report_task` lists passed / failed / blocked stages, the
    last test status, fix rounds used, generation calls/latency and test job
    duration. A blocked stage is never counted as a pass.

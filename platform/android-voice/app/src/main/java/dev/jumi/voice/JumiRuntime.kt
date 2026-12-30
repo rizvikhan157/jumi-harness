@@ -1856,6 +1856,57 @@ object JumiRuntime {
                 ?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
 
+        override fun pocketPlanTask(
+            workspaceId: String,
+            instruction: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_plan_task", workspaceId, instruction)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketApprovePlan(
+            workspaceId: String,
+            planId: String,
+            userConfirmed: Boolean,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_approve_plan", workspaceId, planId, userConfirmed)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketCancelPlan(
+            workspaceId: String,
+            planId: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_cancel_plan", workspaceId, planId)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketWorkspaceCard(workspaceId: String): JumiCoreBridge.PocketReply =
+            wireMap("pocket_workspace_card", workspaceId)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketResumeTask(
+            workspaceId: String,
+            taskId: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_resume_task", workspaceId, taskId)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketNotificationsPending(): JumiCoreBridge.PocketReply =
+            wireMap("pocket_notifications_pending")
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketMarkNotification(
+            notificationId: String,
+            via: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_mark_notification", notificationId, via)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
         override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
             wireMap("pocket_git_state", workspaceId)?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")

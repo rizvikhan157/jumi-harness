@@ -1795,6 +1795,38 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         userConfirmed: Boolean,
     ): JumiCoreBridge.PocketReply = pocketCall("pocket_undo_apply", workspaceId, undoId, userConfirmed)
 
+    override fun pocketPlanTask(
+        workspaceId: String,
+        instruction: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_plan_task", workspaceId, instruction)
+
+    override fun pocketApprovePlan(
+        workspaceId: String,
+        planId: String,
+        userConfirmed: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_approve_plan", workspaceId, planId, userConfirmed)
+
+    override fun pocketCancelPlan(
+        workspaceId: String,
+        planId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_cancel_plan", workspaceId, planId)
+
+    override fun pocketWorkspaceCard(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_workspace_card", workspaceId)
+
+    override fun pocketResumeTask(
+        workspaceId: String,
+        taskId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_resume_task", workspaceId, taskId)
+
+    override fun pocketNotificationsPending(): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_notifications_pending")
+
+    override fun pocketMarkNotification(
+        notificationId: String,
+        via: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_mark_notification", notificationId, via)
+
     override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
         pocketCall("pocket_git_state", workspaceId)
 

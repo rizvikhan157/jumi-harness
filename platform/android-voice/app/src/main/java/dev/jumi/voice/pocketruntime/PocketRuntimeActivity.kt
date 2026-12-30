@@ -1,16 +1,23 @@
 package dev.jumi.voice.pocketruntime
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -23,6 +30,9 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import dev.jumi.voice.JumiCoreBridge
 import dev.jumi.voice.JumiRuntime
 import org.json.JSONArray
@@ -46,6 +56,13 @@ class PocketRuntimeActivity : Activity() {
     private val executor = Executors.newFixedThreadPool(2)
     private var previewWebView: WebView? = null
     private var previewHardened = false
+
+    // Gap #4/#5 lifecycle state: only real system state is ever reported.
+    private var activityResumed = false
+    private var notificationAsked = false
+    private var refreshNotificationUi: (() -> Unit)? = null
+    private var activityResumeHook: (() -> Unit)? = null
+    private var openTaskFromNotice: ((Intent?) -> Unit)? = null
 
     private fun stateField(json: String, key: String): String {
         if (json.isBlank()) return ""
@@ -160,6 +177,16 @@ class PocketRuntimeActivity : Activity() {
         val undoHistoryText = findViewById<TextView>(id("pocket_undo_history_text"))
         val undoRefreshBtn = findViewById<Button>(id("pocket_undo_refresh_button"))
         val undoHistoryContainer = findViewById<LinearLayout>(id("pocket_undo_history_container"))
+        val planText = findViewById<TextView>(id("pocket_plan_text"))
+        val planApproveBtn = findViewById<Button>(id("pocket_plan_approve_button"))
+        val planCancelBtn = findViewById<Button>(id("pocket_plan_cancel_button"))
+        val testSummaryText = findViewById<TextView>(id("pocket_test_summary_text"))
+        val testDetailsBtn = findViewById<Button>(id("pocket_test_details_button"))
+        val testDetailsText = findViewById<TextView>(id("pocket_test_details_text"))
+        val resumeTaskBtn = findViewById<Button>(id("pocket_resume_task_button"))
+        val noticeStateText = findViewById<TextView>(id("pocket_notice_state_text"))
+        val noticeToggle = findViewById<CheckBox>(id("pocket_notice_toggle"))
+        val noticePermissionBtn = findViewById<Button>(id("pocket_notice_permission_button"))
         var pendingEditSha = ""
         var pendingEditPath = ""
         var pendingEditText = ""
@@ -177,6 +204,197 @@ class PocketRuntimeActivity : Activity() {
         var pendingHunkState: PocketHunkReview.ReviewState? = null
         var approvedHunkDigest = ""
         var undoEntries: List<PocketHunkReview.UndoEntry> = emptyList()
+        // Gap #5 (plan preview) + gap #4 (completion notifications) state.
+        var pendingPlanId = ""
+        var openedTaskKey = ""
+        var syncingNoticeToggle = false
+        var testDetailsShown = false
+        val noticePrefs = getSharedPreferences("jumi_pocket_notifications", Context.MODE_PRIVATE)
+
+        fun notificationPermissionGranted(): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+
+        fun notificationRealEnabled(): Boolean =
+            notificationPermissionGranted() && NotificationManagerCompat.from(this).areNotificationsEnabled()
+
+        fun notificationPrefEnabled(): Boolean =
+            noticePrefs.getBoolean("codes_completion_enabled", true)
+
+        fun noticePermissionState(): String {
+            val asked = notificationAsked || noticePrefs.getBoolean("asked", false)
+            val rationale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted()) {
+                shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                false
+            }
+            return PocketCompletion.permissionState(
+                apiLevel = Build.VERSION.SDK_INT,
+                granted = notificationPermissionGranted(),
+                askedBefore = asked,
+                shouldShowRationale = rationale,
+            )
+        }
+
+        fun openNotificationSettings() {
+            val opened = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                    )
+                } else {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                    )
+                }
+                true
+            } catch (t: Throwable) {
+                false
+            }
+            if (!opened) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                    )
+                } catch (t: Throwable) {
+                    noticeStateText.text = "Could not open system notification settings on this device."
+                }
+            }
+        }
+
+        fun requestNotificationPermissionOrSettings() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted()) {
+                if (noticePermissionState() == PocketCompletion.PERMISSION_PERMANENT) {
+                    openNotificationSettings()
+                    return
+                }
+                notificationAsked = true
+                noticePrefs.edit().putBoolean("asked", true).apply()
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_POST_NOTIFICATIONS)
+                return
+            }
+            openNotificationSettings()
+        }
+
+        fun refreshNotificationState() {
+            val state = noticePermissionState()
+            val real = notificationRealEnabled()
+            syncingNoticeToggle = true
+            // Enabled only now that a real system state has been read.
+            noticeToggle.isEnabled = true
+            noticeToggle.isChecked = notificationPrefEnabled() && real
+            noticeToggle.text = PocketCompletion.toggleLabel(real)
+            syncingNoticeToggle = false
+            noticeStateText.text = PocketCompletion.permissionLine(state, real)
+            noticePermissionBtn.isEnabled = true
+            noticePermissionBtn.text = PocketCompletion.permissionButtonLabel(state)
+        }
+
+        fun ensureCompletionChannel() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val manager = getSystemService(NotificationManager::class.java)
+            if (manager?.getNotificationChannel(PocketCompletion.CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    PocketCompletion.CHANNEL_ID,
+                    PocketCompletion.CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                )
+                channel.description = PocketCompletion.CHANNEL_DESCRIPTION
+                NotificationManagerCompat.from(this).createNotificationChannel(channel)
+            }
+        }
+
+        fun postCompletionNotice(notice: PocketCompletion.Notice): Boolean {
+            if (!PocketCompletion.isPlainText(notice.title) || !PocketCompletion.isPlainText(notice.body)) return false
+            if (PocketCompletion.bodyLooksLikeCode(notice.body)) return false
+            ensureCompletionChannel()
+            val open = Intent(this, PocketRuntimeActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(PocketCompletion.EXTRA_OPEN_TASK_ID, notice.taskId)
+                putExtra(PocketCompletion.EXTRA_OPEN_WORKSPACE_ID, notice.workspaceId)
+                putExtra(PocketCompletion.EXTRA_OPEN_NOTICE_ID, notice.notificationId)
+            }
+            val pending = PendingIntent.getActivity(
+                this,
+                PocketCompletion.notificationIdFor(notice.notificationId),
+                open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val built = NotificationCompat.Builder(this, PocketCompletion.CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(notice.title)
+                .setContentText(notice.body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(notice.body))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .build()
+            return try {
+                NotificationManagerCompat.from(this).notify(
+                    PocketCompletion.notificationTag(notice.notificationId),
+                    PocketCompletion.notificationIdFor(notice.notificationId),
+                    built,
+                )
+                true
+            } catch (t: SecurityException) {
+                false
+            }
+        }
+
+        fun deliverPendingNotices() {
+            val transport = pocketTransport() ?: return
+            executor.execute {
+                val reply = transport.pocketNotificationsPending()
+                if (!reply.ok || reply.noticesJson.isBlank()) return@execute
+                for (notice in parseNotices(reply.noticesJson)) {
+                    val showingHere = activityResumed && activeTaskId.isNotBlank() && activeTaskId == notice.taskId
+                    val decision = PocketCompletion.deliveryDecision(
+                        foregroundShowingTask = showingHere,
+                        notificationEnabled = notificationPrefEnabled(),
+                        permissionGranted = notificationPermissionGranted(),
+                    )
+                    val posted = decision == PocketCompletion.DECISION_POST && postCompletionNotice(notice)
+                    val via = if (decision == PocketCompletion.DECISION_POST && !posted) {
+                        PocketCompletion.VIA_PERMISSION
+                    } else {
+                        PocketCompletion.markViaFor(decision)
+                    }
+                    transport.pocketMarkNotification(notice.notificationId, via)
+                    val line = if (via == PocketCompletion.VIA_POSTED) {
+                        "Task ${PocketCompletion.resultWords(notice.outcome)} — notification posted."
+                    } else {
+                        PocketCompletion.suppressedLine(notice.outcome, via)
+                    }
+                    if (line.isNotBlank()) {
+                        runOnUiThread { noticeStateText.text = line }
+                    }
+                }
+            }
+        }
+
+        fun showTestSummary(rawJson: String) {
+            if (rawJson.isBlank()) return
+            try {
+                val obj = JSONObject(rawJson)
+                val label = obj.optString("label", "")
+                val oneLine = obj.optString("one_line", "")
+                val details = obj.optString("details_bounded", "")
+                if (label.isBlank() && oneLine.isBlank()) return
+                testSummaryText.text = PocketCompletion.testLine(label, oneLine)
+                testDetailsShown = false
+                testDetailsText.text = details
+                testDetailsText.visibility = View.GONE
+                testDetailsBtn.visibility = View.VISIBLE
+                testDetailsBtn.isEnabled = details.isNotBlank()
+                testDetailsBtn.text = "Show test details"
+            } catch (t: Throwable) {
+                testSummaryText.text = rawJson.take(200)
+            }
+        }
 
         fun parseJsonArray(raw: String): JSONArray = try {
             JSONArray(raw)
@@ -781,6 +999,78 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        // Notification tap / app-kill resume: recover the workspace card (no
+        // network) and open the exact task result or the preview waiting for
+        // approval. Nothing is re-generated, re-applied or re-tested here.
+        fun openTaskFromIntent(raw: Intent?) {
+            val taskId = raw?.getStringExtra(PocketCompletion.EXTRA_OPEN_TASK_ID).orEmpty()
+            val workspaceId = raw?.getStringExtra(PocketCompletion.EXTRA_OPEN_WORKSPACE_ID).orEmpty()
+            if (taskId.isBlank() || workspaceId.isBlank()) return
+            val openKey = "$workspaceId:$taskId"
+            if (openedTaskKey == openKey) return
+            openedTaskKey = openKey
+            activeTaskId = taskId
+            val transport = pocketTransport() ?: run {
+                receiptText.text = "Task result unavailable: Pocket Runtime transport not loaded."
+                return
+            }
+            receiptText.text = "Opening the task result..."
+            executor.execute {
+                val card = transport.pocketWorkspaceCard(workspaceId)
+                val resume = transport.pocketResumeTask(workspaceId, taskId)
+                val status = transport.pocketTaskStatus(workspaceId, taskId)
+                runOnUiThread {
+                    if (card.ok) {
+                        val state = PocketInspectionUiState(
+                            workspaceId = card.workspaceId,
+                            sourceLabel = card.sourceLabel,
+                            category = card.category,
+                            supportLevel = card.supportLevel,
+                            detectedLanguages = parseStringArray(card.detectedLanguagesJson),
+                            detectedDependencies = parseStringArray(card.detectedDependenciesJson),
+                            compatibilityReason = card.compatibilityReason,
+                            securityOverallSeverity = card.securityOverallSeverity,
+                            securityFindings = parseFindings(card.securityFindingsJson),
+                            networkPolicy = card.networkPolicy.ifBlank { "denied_by_default" },
+                            personalMemoryAccess = card.personalMemoryAccess,
+                            credentialsAccess = card.credentialsAccess,
+                            sourceMode = card.sourceMode,
+                            cloneState = card.cloneState,
+                            historyAvailable = card.historyAvailable,
+                            indexFiles = card.indexFiles,
+                            branch = card.branch,
+                            headCommit = card.headCommit,
+                            jobId = card.jobId,
+                            pacingState = card.pacingState,
+                        )
+                        controller.onInspectionLoaded(state)
+                        reportText.text = buildReportText(state)
+                        approveBox.isChecked = false
+                        depsBox.isChecked = false
+                        runBtn.isEnabled = false
+                        refreshGitState(workspaceId)
+                        refreshRulesState(workspaceId)
+                        refreshUndoHistory(workspaceId)
+                    }
+                    receiptText.text = if (status.ok) {
+                        "Task result: ${status.status}\n${status.stateText}"
+                    } else {
+                        "Task result unavailable: ${status.reason.ifBlank { resume.reason.ifBlank { "unknown_task" } }}"
+                    }
+                    if (resume.ok) {
+                        diffText.text = "Resume: ${resume.status} (next: ${resume.resumeAction.ifBlank { "none" }})\n${resume.stateText}"
+                        if (resume.patchId.isNotBlank()) {
+                            pendingPatchId = resume.patchId
+                            refreshHunkState(workspaceId, resume.patchId)
+                        }
+                    }
+                    if (status.ok) showTestSummary(status.testSummary)
+                    deliverPendingNotices()
+                }
+            }
+        }
+        openTaskFromNotice = { raw -> openTaskFromIntent(raw) }
+
         // Mandatory confirmation every time: undo restores/deletes files, and
         // only the positive button of this dialog calls the undo transport.
         confirmUndo = fun(entry: PocketHunkReview.UndoEntry) {
@@ -1047,6 +1337,45 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        fun clearPlan() {
+            pendingPlanId = ""
+            planApproveBtn.isEnabled = false
+            planCancelBtn.isEnabled = false
+            planText.visibility = View.GONE
+            planText.text = ""
+        }
+
+        fun applyGenerationReply(wid: String, reply: JumiCoreBridge.PocketReply) {
+            if (!reply.ok) {
+                pendingPatchId = ""
+                clearChangeSet()
+                diffText.text = "Blocked: ${reply.reason.ifBlank { "generation_failed" }}"
+                return
+            }
+            pendingPatchId = reply.patchId
+            if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+            approveBox.isChecked = false
+            controller.onUserApprovalChanged(false, false)
+            runBtn.isEnabled = false
+            loadPatchFiles(reply.patchFilesJson)
+            refreshHunkState(wid, reply.patchId)
+            val roundLine = if (reply.patchId.isNotBlank()) {
+                "\n${PocketCompletion.roundLabel(reply.roundNo + 1, 3)}."
+            } else {
+                ""
+            }
+            val baseNote = if (reply.branch.isNotBlank() || reply.headCommit.isNotBlank()) {
+                "\nBound to branch ${reply.branch.ifBlank { "(detached)" }} @ ${reply.headCommit.take(7)}."
+            } else {
+                "\nSnapshot workspace (no Git history)."
+            }
+            diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } + baseNote + roundLine +
+                "\n\nReview each hunk card: swipe right to accept, left to reject (or use the buttons), " +
+                "then tick approval and tap Apply. Every round needs its own approval."
+        }
+
+        // Gap #5: plan preview first. Cancel = zero generation, zero writes,
+        // zero tests. Approve starts generation only (not apply approval).
         generateBtn.setOnClickListener {
             val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
             val instruction = instructionInput.text.toString().trim()
@@ -1058,31 +1387,69 @@ class PocketRuntimeActivity : Activity() {
                 diffText.text = "Pocket Runtime transport unavailable."
                 return@setOnClickListener
             }
-            diffText.text = "Reading project index and generating a diff preview..."
+            clearPlan()
+            diffText.text = "Building a plan preview (read-only, no model call)..."
             executor.execute {
-                val reply = transport.pocketGeneratePatch(wid, instruction)
+                val reply = transport.pocketPlanTask(wid, instruction)
                 runOnUiThread {
                     if (!reply.ok) {
-                        pendingPatchId = ""
-                        clearChangeSet()
-                        diffText.text = "Blocked: ${reply.reason.ifBlank { "generation_failed" }}"
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "plan_failed" }}"
                     } else {
-                        pendingPatchId = reply.patchId
-                        if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
-                        approveBox.isChecked = false
-                        controller.onUserApprovalChanged(false, false)
-                        runBtn.isEnabled = false
-                        loadPatchFiles(reply.patchFilesJson)
-                        refreshHunkState(wid, reply.patchId)
-                        val baseNote = if (reply.branch.isNotBlank() || reply.headCommit.isNotBlank()) {
-                            "\nBound to branch ${reply.branch.ifBlank { "(detached)" }} @ ${reply.headCommit.take(7)}."
-                        } else {
-                            "\nSnapshot workspace (no Git history)."
-                        }
-                        diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } + baseNote +
-                            "\n\nReview each hunk card: swipe right to accept, left to reject (or use the buttons), " +
-                            "then tick approval and tap Apply."
+                        pendingPlanId = reply.planId
+                        planText.text = reply.planText.ifBlank { reply.planJson }
+                        planText.visibility = View.VISIBLE
+                        planApproveBtn.isEnabled = reply.planId.isNotBlank()
+                        planCancelBtn.isEnabled = reply.planId.isNotBlank()
+                        diffText.text = PocketCompletion.planApproveNote()
                     }
+                }
+            }
+        }
+
+        planCancelBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val planId = pendingPlanId
+            if (planId.isBlank()) {
+                diffText.text = "No plan is waiting for review."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            executor.execute {
+                val reply = transport.pocketCancelPlan(wid, planId)
+                runOnUiThread {
+                    clearPlan()
+                    diffText.text = if (reply.ok) {
+                        "Plan cancelled. Nothing was generated, written or tested."
+                    } else {
+                        "Blocked: ${reply.reason.ifBlank { "plan_cancel_failed" }}"
+                    }
+                }
+            }
+        }
+
+        planApproveBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val planId = pendingPlanId
+            if (planId.isBlank()) {
+                diffText.text = "Preview a plan first."
+                return@setOnClickListener
+            }
+            planApproveBtn.isEnabled = false
+            planCancelBtn.isEnabled = false
+            val transport = pocketTransport() ?: run {
+                diffText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            diffText.text = "Plan approved — generating round 1 of 3 (nothing is applied yet)..."
+            executor.execute {
+                val reply = transport.pocketApprovePlan(wid, planId, true)
+                runOnUiThread {
+                    clearPlan()
+                    applyGenerationReply(wid, reply)
+                    deliverPendingNotices()
                 }
             }
         }
@@ -1121,6 +1488,7 @@ class PocketRuntimeActivity : Activity() {
                                 "An undo entry was saved — see Undo history."
                             refreshGitState(wid)
                             refreshUndoHistory(wid)
+                            deliverPendingNotices()
                         }
                     }
                 }
@@ -1168,6 +1536,7 @@ class PocketRuntimeActivity : Activity() {
                             "An edit clears run approval: check the approval box again before running tests."
                         refreshGitState(wid)
                         refreshUndoHistory(wid)
+                        deliverPendingNotices()
                     }
                 }
             }
@@ -1250,6 +1619,8 @@ class PocketRuntimeActivity : Activity() {
                     receiptText.text =
                         "${controller.runnerBadge()}\nTests: $status | exit=${reply.exitCode} | ${reply.durationSeconds}s\n" +
                             reply.stdoutLog + "\n" + reply.stderrLog
+                    showTestSummary(reply.testSummary)
+                    deliverPendingNotices()
                 }
             }
         }
@@ -1265,22 +1636,12 @@ class PocketRuntimeActivity : Activity() {
                 return@setOnClickListener
             }
             val taskId = activeTaskId
-            diffText.text = "Preparing one bounded fix from the real failure output..."
+            diffText.text = "Preparing the next bounded fix round from the real failure output..."
             executor.execute {
                 val reply = transport.pocketTaskFix(wid, taskId)
                 runOnUiThread {
-                    if (!reply.ok) {
-                        clearChangeSet()
-                        diffText.text = "Blocked: ${reply.reason.ifBlank { "fix_failed" }}"
-                    } else {
-                        pendingPatchId = reply.patchId
-                        if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
-                        loadPatchFiles(reply.patchFilesJson)
-                        refreshHunkState(wid, reply.patchId)
-                        diffText.text = reply.diffText.ifBlank { "No file changes in this fix." } +
-                            "\n\nReview each fix hunk card (swipe right = accept, left = reject), " +
-                            "then tick approval and tap Apply."
-                    }
+                    applyGenerationReply(wid, reply)
+                    deliverPendingNotices()
                 }
             }
         }
@@ -1347,6 +1708,57 @@ class PocketRuntimeActivity : Activity() {
                 undoHistoryText.text = "Reading undo history..."
                 refreshUndoHistory(wid)
             }
+        }
+
+        // Gap #5: resume from the persisted checkpoint after an app kill.
+        resumeTaskBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: run {
+                receiptText.text = "Inspect a repository first (or tap the task notification)."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: run {
+                receiptText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val taskId = activeTaskId
+            receiptText.text = "Reading the task checkpoint..."
+            executor.execute {
+                val reply = transport.pocketResumeTask(wid, taskId)
+                runOnUiThread {
+                    if (!reply.ok) {
+                        receiptText.text = "Blocked: ${reply.reason.ifBlank { "resume_failed" }}"
+                    } else {
+                        if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                        val roundText = PocketCompletion.roundLabel(reply.roundNo + 1, 3)
+                        receiptText.text = listOf(roundText, "next: ${reply.resumeAction.ifBlank { "none" }}")
+                            .filter { it.isNotBlank() }.joinToString(" | ") + "\n" + reply.stateText
+                        if (reply.patchId.isNotBlank()) {
+                            pendingPatchId = reply.patchId
+                            refreshHunkState(wid, reply.patchId)
+                        }
+                        deliverPendingNotices()
+                    }
+                }
+            }
+        }
+
+        // Gap #4: the stored toggle reflects the real system state; it is only
+        // enabled after that state was read, and permission denial shares the
+        // same honest line (request system permission, else open Settings).
+        noticeToggle.setOnCheckedChangeListener { _, checked ->
+            if (syncingNoticeToggle) return@setOnCheckedChangeListener
+            noticePrefs.edit().putBoolean("codes_completion_enabled", checked).apply()
+            if (checked) {
+                requestNotificationPermissionOrSettings()
+            } else {
+                refreshNotificationState()
+            }
+        }
+        noticePermissionBtn.setOnClickListener { requestNotificationPermissionOrSettings() }
+        testDetailsBtn.setOnClickListener {
+            testDetailsShown = !testDetailsShown
+            testDetailsText.visibility = if (testDetailsShown) View.VISIBLE else View.GONE
+            testDetailsBtn.text = if (testDetailsShown) "Hide test details" else "Show test details"
         }
 
         runBtn.setOnClickListener {
@@ -1751,6 +2163,18 @@ class PocketRuntimeActivity : Activity() {
         pauseBtn.setOnClickListener { runJobControl("pause") }
         resumeBtn.setOnClickListener { runJobControl("resume") }
         takeControlBtn.setOnClickListener { runJobControl("take_control") }
+
+        // Gap #4: read the real system notification state first, then deliver
+        // any pending notice (including one recorded before an app kill —
+        // delivered at most once; a result already on screen is not re-posted).
+        refreshNotificationUi = { refreshNotificationState() }
+        activityResumeHook = {
+            refreshNotificationState()
+            deliverPendingNotices()
+            openTaskFromNotice?.invoke(intent)
+        }
+        refreshNotificationState()
+        openTaskFromNotice?.invoke(intent)
     }
 
     private fun buildReportText(s: PocketInspectionUiState): String = buildString {
@@ -1796,11 +2220,65 @@ class PocketRuntimeActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        activityResumeHook?.invoke()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openTaskFromNotice?.invoke(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            refreshNotificationUi?.invoke()
+        }
+    }
+
     override fun onDestroy() {
         previewWebView?.destroy()
         previewWebView = null
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun parseNotices(raw: String): List<PocketCompletion.Notice> {
+        if (raw.isBlank()) return emptyList()
+        val out = mutableListOf<PocketCompletion.Notice>()
+        return try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val map = mutableMapOf<String, Any?>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = obj.opt(key)
+                    if (value != null && value != JSONObject.NULL) map[key] = value
+                }
+                PocketCompletion.noticeFromMap(map)?.let { out.add(it) }
+            }
+            out
+        } catch (t: Throwable) {
+            emptyList()
+        }
+    }
+
+    companion object {
+        private const val REQUEST_POST_NOTIFICATIONS = 4107
     }
 
     private fun parseStringArray(json: String): List<String> {

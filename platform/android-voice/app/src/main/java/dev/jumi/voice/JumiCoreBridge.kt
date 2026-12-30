@@ -1196,6 +1196,15 @@ class JumiCoreBridge(private val context: Context) {
         val rulesActive: Boolean = false,
         val hunkStateJson: String = "",
         val undoId: String = "",
+        // Plan preview (gap #5), resume checkpoint and completion notices (gap #4).
+        val planId: String = "",
+        val planState: String = "",
+        val planText: String = "",
+        val planJson: String = "",
+        val noticesJson: String = "",
+        val resumeAction: String = "",
+        val roundNo: Int = 0,
+        val testSummary: String = "",
     )
 
     interface PocketTransport {
@@ -1302,6 +1311,27 @@ class JumiCoreBridge(private val context: Context) {
             undoId: String,
             userConfirmed: Boolean,
         ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        // Plan preview before first generation (gap #5): read-only plan, then
+        // approve (generation only) or cancel (zero generation, zero writes).
+        fun pocketPlanTask(workspaceId: String, instruction: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketApprovePlan(
+            workspaceId: String,
+            planId: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketCancelPlan(workspaceId: String, planId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        // App-kill resume: recovered workspace card + checkpoint-derived next action.
+        fun pocketWorkspaceCard(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketResumeTask(workspaceId: String, taskId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        // Completion notifications (gap #4): pending records + delivered/suppressed mark.
+        fun pocketNotificationsPending(): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketMarkNotification(notificationId: String, via: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
     }
 
     data class CopilotWireReply(
@@ -1539,6 +1569,14 @@ internal object WireReplyParsers {
             rulesActive = truthy(map["rules_active"]),
             hunkStateJson = map["hunk_state_json"]?.toString().orEmpty(),
             undoId = map["undo_id"]?.toString().orEmpty(),
+            planId = map["plan_id"]?.toString().orEmpty(),
+            planState = map["plan_state"]?.toString().orEmpty(),
+            planText = map["plan_text"]?.toString().orEmpty(),
+            planJson = map["plan_json"]?.toString().orEmpty(),
+            noticesJson = map["notices_json"]?.toString().orEmpty(),
+            resumeAction = map["resume_action"]?.toString().orEmpty(),
+            roundNo = map["round_no"]?.toString()?.toIntOrNull() ?: 0,
+            testSummary = map["test_summary"]?.toString().orEmpty(),
         )
 
     fun copilot(map: Map<String, Any?>): JumiCoreBridge.CopilotWireReply =

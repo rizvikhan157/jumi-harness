@@ -170,7 +170,39 @@
             android:id="@+id/pocket_generate_button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Generate diff preview" />
+            android:text="Preview plan" />
+
+        <TextView
+            android:id="@+id/pocket_plan_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:text=""
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_plan_approve_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:enabled="false"
+                android:text="Approve plan" />
+
+            <Button
+                android:id="@+id/pocket_plan_cancel_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:enabled="false"
+                android:text="Cancel plan" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -485,5 +517,57 @@
             android:layout_marginTop="12dp"
             android:fontFamily="monospace"
             android:text="Run receipt will appear here." />
+
+        <TextView
+            android:id="@+id/pocket_test_summary_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:text="" />
+
+        <Button
+            android:id="@+id/pocket_test_details_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:enabled="false"
+            android:text="Show test details" />
+
+        <TextView
+            android:id="@+id/pocket_test_details_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text=""
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/pocket_resume_task_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Resume last task" />
+
+        <TextView
+            android:id="@+id/pocket_notice_state_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Notifications: checking..." />
+
+        <CheckBox
+            android:id="@+id/pocket_notice_toggle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="false"
+            android:enabled="false"
+            android:text="Notify when a coding task finishes (done / failed / needs approval)" />
+
+        <Button
+            android:id="@+id/pocket_notice_permission_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:enabled="true"
+            android:text="Allow notifications" />
     </LinearLayout>
 </ScrollView>
