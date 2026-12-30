@@ -569,7 +569,7 @@ jobs:
           PACK_DIR: ${{ runner.temp }}/tinyasr-packs
         run: |
           set -euo pipefail
-          cd platform/android-voice/rust/jumi-tinyasr
+          cd rust/jumi-tinyasr
           LIB="target/release/libjumi_tinyasr.so"
           python3 scripts/decode_fixture.py --lib "$LIB" \
             --asr "$PACK_DIR/bn.tzf.gz" --vad "$PACK_DIR/silero_vad.onnx.gz" --lang bn \

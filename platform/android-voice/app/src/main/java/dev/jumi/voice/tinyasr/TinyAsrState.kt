@@ -33,7 +33,7 @@ data class TinyAsrState(
 object TinyAsrStateMachine {
     const val PROVIDER = "tinyasr"
     const val FALLBACK_PROVIDER = "jumi_asr_fallback"
-    const val PACKS: List<String> = listOf("bn", "en", "hi")
+    val PACKS: List<String> = listOf("bn", "en", "hi")
 
     fun notLoaded(): TinyAsrState = TinyAsrState()
 
