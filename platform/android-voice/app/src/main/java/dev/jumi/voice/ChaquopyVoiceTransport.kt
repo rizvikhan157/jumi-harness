@@ -1758,6 +1758,43 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         enabled: Boolean,
     ): JumiCoreBridge.PocketReply = pocketCall("pocket_rules_toggle", workspaceId, enabled)
 
+    override fun pocketHunkState(
+        workspaceId: String,
+        patchId: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_hunk_state", workspaceId, patchId)
+
+    override fun pocketHunkSelect(
+        workspaceId: String,
+        patchId: String,
+        hunkId: String,
+        state: String,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_hunk_select", workspaceId, patchId, hunkId, state)
+
+    override fun pocketHunkSelectFile(
+        workspaceId: String,
+        patchId: String,
+        relativePath: String,
+        state: String,
+    ): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_hunk_select_file", workspaceId, patchId, relativePath, state)
+
+    override fun pocketApproveHunks(
+        workspaceId: String,
+        patchId: String,
+        approvalDigest: String,
+        userConfirmed: Boolean,
+    ): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_approve_hunks", workspaceId, patchId, approvalDigest, userConfirmed)
+
+    override fun pocketUndoHistory(workspaceId: String): JumiCoreBridge.PocketReply =
+        pocketCall("pocket_undo_history", workspaceId)
+
+    override fun pocketUndoApply(
+        workspaceId: String,
+        undoId: String,
+        userConfirmed: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_undo_apply", workspaceId, undoId, userConfirmed)
+
     override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
         pocketCall("pocket_git_state", workspaceId)
 

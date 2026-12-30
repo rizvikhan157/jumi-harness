@@ -10,7 +10,6 @@ This is the on-phone cloud-code core:
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import os
@@ -61,6 +60,18 @@ from .gitengine import (
     plan_clone,
 )
 from .gitguard import analyze_candidate
+from .hunks import (
+    Hunk,
+    HunkApplyError,
+    HunkParseError,
+    apply_hunks,
+    approval_digest as compute_hunk_approval_digest,
+    approval_digest_from_accepted,
+    build_unified_diff,
+    hunk_digest,
+    parse_hunks,
+    public_hunks,
+)
 from .importer import ImportAssessment, PocketRepoImporter
 from .index import WorkspaceIndexStore, find_references as index_find_references, search_index
 from .isolated_runner import infer_toolchain
@@ -85,6 +96,7 @@ from .testrunner import (
 )
 from .tool_schema import PocketToolExecutor, TOOL_SPECS
 from .transport import validate_https_target
+from .undo import UndoStore, public_entry as public_undo_entry
 
 _ALLOWED_SCHEMES = frozenset({"https"})
 _FORBIDDEN_URL_CHARS = re.compile(r"[\s;&|`$<>]")
@@ -274,6 +286,7 @@ class PocketRuntimeService:
         self.generation = GenerationSlot(generator)
         self.patches = PatchStore(self.root / "_state" / "patches")
         self.tasks = TaskStore(self.root / "_state" / "tasks")
+        self.undo = UndoStore(self.root / "_state" / "undo")
         self._test_state_root = self.root / "_state" / "testruns"
         self._git_lock = threading.RLock()
         self._commit_previews: dict[str, dict[str, Any]] = {}
@@ -2189,10 +2202,7 @@ class PocketRuntimeService:
         old, old_sha = self.read_file(workspace_id, relative_path)
         if len(replacement.encode("utf-8")) > 512 * 1024:
             raise ValueError("replacement_too_large")
-        diff = "".join(difflib.unified_diff(
-            old.splitlines(keepends=True), replacement.splitlines(keepends=True),
-            fromfile=f"a/{relative_path}", tofile=f"b/{relative_path}",
-        ))
+        diff = build_unified_diff(old, replacement, relative_path)
         new_sha = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
         return old_sha, new_sha, diff[:128 * 1024]
 
@@ -2255,15 +2265,21 @@ class PocketRuntimeService:
         edits: list[dict[str, Any]],
         *,
         user_confirmed: bool,
+        context: dict[str, Any] | None = None,
     ) -> list[str]:
         """Confined atomic multi-file apply: verify every file, then swap all or none.
 
         Phase 1 validates every path (workspace-confined, no symlinks), every
         expected sha256 and every size before anything is written.  Phase 2
-        stages every replacement in a sibling temp file.  Phase 3 swaps them in
-        and rolls every already-replaced file back from its captured bytes on
+        snapshots every touched file's preimage into the app-private undo
+        checkpoint (a snapshot failure aborts before any write).  Phase 3
+        stages every replacement in a sibling temp file and swaps them in,
+        rolling every already-replaced file back from its captured bytes on
         any failure, so a multi-file patch never lands half-applied.  Scans and
         the index refresh run once, after the whole set is on disk.
+
+        ``context`` (optional) names the caller for undo history (source,
+        patch_id, task_id, task_label); when passed it receives ``undo_id``.
         """
         if not user_confirmed:
             raise PermissionError("explicit_edit_approval_required")
@@ -2300,6 +2316,32 @@ class PocketRuntimeService:
                     "tmp": "",
                 }
             )
+        # Snapshot every touched file's preimage in app-private checkpoint
+        # state BEFORE any write, so one-tap undo survives an app kill.  A
+        # snapshot that cannot be stored aborts the whole apply with no write.
+        binding = self._git_binding(workspace_id)
+        undo_context = dict(context) if context is not None else {}
+        undo_context.setdefault("source", "edit")
+        if not undo_context.get("task_label"):
+            count = len(staged)
+            undo_context["task_label"] = f"Direct file edit ({count} file{'' if count == 1 else 's'})"
+        undo_entry = self.undo.record(
+            workspace_id,
+            [
+                {
+                    "relative_path": item["relative_path"],
+                    "existed_before": True,
+                    "preimage_text": item["backup"].decode("utf-8"),
+                    "post_exists": True,
+                    "post_text": item["payload"].decode("utf-8"),
+                }
+                for item in staged
+            ],
+            binding=binding,
+            context=undo_context,
+        )
+        if context is not None:
+            context["undo_id"] = str(undo_entry["undo_id"])
         # Stage every temp file before touching any real file.
         try:
             for item in staged:
@@ -2316,9 +2358,14 @@ class PocketRuntimeService:
         except BaseException as exc:
             self._drop_staged(staged)
             rolled_back = self._rollback_edits(staged)
+            try:
+                self.undo.mark(workspace_id, str(undo_entry["undo_id"]), "aborted")
+            except (OSError, ValueError, KeyError):
+                pass
             if not rolled_back:
                 raise RuntimeError("atomic_apply_rollback_failed") from exc
             raise RuntimeError("atomic_apply_failed_rolled_back") from exc
+        self.undo.mark(workspace_id, str(undo_entry["undo_id"]), "applied", extra={"applied_ts": now_ts()})
         # Re-run scans after an approved edit so the displayed risk report cannot go stale.
         from .classifier import classify_repository
         from .security_report import scan_repository_security
@@ -2489,6 +2536,14 @@ class PocketRuntimeService:
 
         def build_entry(rel: str, replacement: str, explanation: str) -> dict[str, Any]:
             old_sha, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
+            # Hunks are parsed from the unscrubbed, untruncated diff so the
+            # review cards and the apply path share one exact structure.
+            try:
+                parsed_hunks = parse_hunks(diff)
+                hunk_error = ""
+            except HunkParseError as exc:
+                parsed_hunks = []
+                hunk_error = exc.code
             return {
                 "relative_path": rel,
                 "replacement": replacement,
@@ -2497,6 +2552,15 @@ class PocketRuntimeService:
                 "diff": scrub_text(diff, max_chars=128 * 1024),
                 "diff_characters": len(diff),
                 "explanation": scrub_text(explanation or "", max_chars=1000),
+                "hunk_digest": hunk_digest(parsed_hunks) if not hunk_error else "",
+                "hunk_error": hunk_error,
+                "hunks": [
+                    {
+                        **card,
+                        "text": scrub_text(card["text"], max_chars=32 * 1024),
+                    }
+                    for card in public_hunks(parsed_hunks)
+                ],
             }
 
         def store_entries(entries: list[dict[str, Any]]) -> None:
@@ -2663,6 +2727,9 @@ class PocketRuntimeService:
                     "new_sha256": p["new_sha256"],
                     "diff": p["diff"],
                     "explanation": p["explanation"],
+                    "hunk_digest": p.get("hunk_digest") or "",
+                    "hunk_error": p.get("hunk_error") or "",
+                    "hunks": list(p.get("hunks") or []),
                 }
                 for p in ctx["proposals"]
             ]
@@ -2731,9 +2798,13 @@ class PocketRuntimeService:
                     "new_sha256": f["new_sha256"],
                     "diff": f["diff"],
                     "explanation": f["explanation"],
+                    "hunk_digest": f.get("hunk_digest") or "",
+                    "hunk_error": f.get("hunk_error") or "",
+                    "hunks": list(f.get("hunks") or []),
                 }
                 for f in files
             ],
+            "hunk_selection": {},
             "file_count": len(files),
             # Approval is bound to the branch/HEAD the diff was previewed on;
             # a later checkout or commit makes the preview stale.
@@ -2791,7 +2862,7 @@ class PocketRuntimeService:
 
     def _git_binding(self, workspace_id: str) -> dict[str, Any]:
         """Current branch/HEAD for a git workspace; non-git snapshots report is_git=False."""
-        assessment = self._require(workspace_id)
+        assessment = self._require_for_job(workspace_id)
         if not (assessment.workspace_path / ".git").is_dir():
             return {"is_git": False, "branch": "", "head": ""}
         try:
@@ -2832,6 +2903,8 @@ class PocketRuntimeService:
                     "new_sha256": str(f.get("new_sha256") or ""),
                     "diff": str(f.get("diff") or ""),
                     "explanation": str(f.get("explanation") or ""),
+                    "hunks": list(f.get("hunks") or []),
+                    "hunk_digest": str(f.get("hunk_digest") or ""),
                 }
                 for f in files
             ],
@@ -2981,6 +3054,8 @@ class PocketRuntimeService:
                 "new_sha256": str(patch.get("new_sha256") or ""),
                 "diff": str(patch.get("diff") or ""),
                 "explanation": str(patch.get("explanation") or ""),
+                "hunks": [],
+                "hunk_digest": "",
             }
         ]
 
@@ -3048,9 +3123,27 @@ class PocketRuntimeService:
         if "diff_sha256" in patch and self._diff_digest(files) != patch.get("diff_sha256"):
             self._mark_stale(patch_id, patch)
             raise RuntimeError("edit_conflict_diff_changed_since_preview")
+        undo_context: dict[str, Any] = {
+            "source": "patch",
+            "patch_id": str(patch_id),
+            "task_id": str(patch.get("task_id") or ""),
+            "task_label": "",
+        }
+        try:
+            preview_task = self.tasks.load(str(patch.get("task_id") or ""))
+        except (KeyError, ValueError):
+            preview_task = None
+        if preview_task is not None:
+            label = str(preview_task.get("instruction") or "").strip()[:160]
+            if label:
+                undo_context["task_label"] = f"{label} ({patch.get('kind') or 'patch'} patch)"
+        if not undo_context["task_label"]:
+            undo_context["task_label"] = f"{len(files)}-file patch {patch_id}"
         patch["files"] = files
         try:
-            digests = self.apply_edits(workspace_id, expected_edits, user_confirmed=True)
+            digests = self.apply_edits(
+                workspace_id, expected_edits, user_confirmed=True, context=undo_context
+            )
         except RuntimeError as exc:
             if "edit_conflict" in str(exc):
                 self._mark_stale(patch_id, patch)
@@ -3135,6 +3228,7 @@ class PocketRuntimeService:
             "verified": verified,
             "postcondition": post,
             "kind": str(patch.get("kind") or ""),
+            "undo_id": str(undo_context.get("undo_id") or ""),
             "test": None,
         }
 
@@ -3172,6 +3266,738 @@ class PocketRuntimeService:
             "task_id": task_id,
             "relative_path": str(patch.get("relative_path") or ""),
             "file_count": len(self._patch_files(patch)),
+        }
+
+    # -- hunk-level review + selective apply (gap #2) ------------------------
+
+    @staticmethod
+    def _hunk_id(file_index: int, hunk_index: int) -> str:
+        return f"{file_index}:{hunk_index}"
+
+    def _load_patch_for_workspace(self, workspace_id: str, patch_id: str) -> dict[str, Any]:
+        self._require_for_job(workspace_id)
+        try:
+            patch = self.patches.load(str(patch_id or ""))
+        except (KeyError, ValueError) as exc:
+            raise KeyError("unknown_patch") from exc
+        if patch.get("workspace_id") != workspace_id:
+            raise PermissionError("patch_workspace_mismatch")
+        return patch
+
+    def _authoritative_hunks(self, workspace_id: str, file_entry: dict[str, Any]) -> list[Hunk]:
+        """Recompute hunks from the exact current base + stored replacement."""
+        rel = str(file_entry.get("relative_path") or "")
+        base_text, _base_sha = self.read_file(workspace_id, rel)
+        replacement = str(file_entry.get("replacement") or "")
+        return parse_hunks(build_unified_diff(base_text, replacement, rel))
+
+    @staticmethod
+    def _stored_hunk_cards(raw_cards: Any) -> list[dict[str, Any]]:
+        cards: list[dict[str, Any]] = []
+        if not isinstance(raw_cards, list):
+            return cards
+        for pos, card in enumerate(raw_cards):
+            if not isinstance(card, dict):
+                continue
+            cards.append(
+                {
+                    "id": "",
+                    "file_index": 0,
+                    "index": int(card.get("index", pos)),
+                    "header": str(card.get("header") or ""),
+                    "old_start": int(card.get("old_start") or 0),
+                    "old_count": int(card.get("old_count") or 0),
+                    "new_start": int(card.get("new_start") or 0),
+                    "new_count": int(card.get("new_count") or 0),
+                    "added": int(card.get("added") or 0),
+                    "removed": int(card.get("removed") or 0),
+                    "hunk_sha256": str(card.get("hunk_sha256") or ""),
+                    "text": str(card.get("text") or ""),
+                }
+            )
+        return cards
+
+    def _hunk_digest_from_cards(
+        self,
+        patch: dict[str, Any],
+        files: list[dict[str, Any]],
+        selection: dict[str, Any],
+    ) -> str:
+        accepted: list[str] = []
+        for file_index, entry in enumerate(files):
+            rel = str(entry.get("relative_path") or "")
+            for card in self._stored_hunk_cards(entry.get("hunks")):
+                hid = self._hunk_id(file_index, card["index"])
+                if str(selection.get(hid) or "pending") == "accepted":
+                    accepted.append(
+                        f"{rel}:{card['index']}:{card['header']}:{card['hunk_sha256']}"
+                    )
+        return approval_digest_from_accepted(
+            patch_id=str(patch.get("patch_id") or ""),
+            workspace_id=str(patch.get("workspace_id") or ""),
+            diff_sha256=str(patch.get("diff_sha256") or ""),
+            is_git=bool(patch.get("is_git")),
+            base_branch=str(patch.get("base_branch") or ""),
+            base_head=str(patch.get("base_head") or ""),
+            files=files,
+            accepted=accepted,
+        )
+
+    def hunk_review_state(self, workspace_id: str, patch_id: str) -> dict[str, Any]:
+        """Hunk cards + per-hunk selection state + the approval digest.
+
+        Selections live in the patch checkpoint record, so they survive an
+        app kill.  Reading state never writes to the workspace.
+        """
+        patch = self._load_patch_for_workspace(workspace_id, patch_id)
+        files = self._patch_files(patch)
+        raw_selection = patch.get("hunk_selection")
+        selection: dict[str, Any] = raw_selection if isinstance(raw_selection, dict) else {}
+        status = str(patch.get("status") or "")
+        patched = False
+        public_files: list[dict[str, Any]] = []
+        accepted_total = rejected_total = pending_total = 0
+        accepted_paths: list[str] = []
+        for file_index, entry in enumerate(files):
+            rel = str(entry.get("relative_path") or "")
+            cards: list[dict[str, Any]] = []
+            if not entry.get("hunks") and not entry.get("hunk_error"):
+                # Patch records written before hunk review existed: derive the
+                # cards from the exact base + stored replacement, then persist.
+                try:
+                    computed = self._authoritative_hunks(workspace_id, entry)
+                except (OSError, ValueError, KeyError, HunkParseError) as exc:
+                    code = str(getattr(exc, "code", "") or "") or "hunk_unavailable"
+                    entry["hunk_error"] = code[:80]
+                    entry["hunks"] = []
+                    entry["hunk_digest"] = ""
+                    patched = True
+                else:
+                    entry["hunks"] = [
+                        {**card, "text": scrub_text(card["text"], max_chars=32 * 1024)}
+                        for card in public_hunks(computed)
+                    ]
+                    entry["hunk_digest"] = hunk_digest(computed)
+                    entry["hunk_error"] = ""
+                    patched = True
+            file_accepted = 0
+            for card in self._stored_hunk_cards(entry.get("hunks")):
+                hid = self._hunk_id(file_index, card["index"])
+                card["id"] = hid
+                card["file_index"] = file_index
+                hunk_state = str(selection.get(hid) or "pending")
+                if hunk_state not in ("pending", "accepted", "rejected"):
+                    hunk_state = "pending"
+                card["state"] = hunk_state
+                if hunk_state == "accepted":
+                    accepted_total += 1
+                    file_accepted += 1
+                elif hunk_state == "rejected":
+                    rejected_total += 1
+                else:
+                    pending_total += 1
+                cards.append(card)
+            if file_accepted > 0:
+                accepted_paths.append(rel)
+            public_files.append(
+                {
+                    "relative_path": rel,
+                    "old_sha256": str(entry.get("old_sha256") or ""),
+                    "new_sha256": str(entry.get("new_sha256") or ""),
+                    "hunk_error": str(entry.get("hunk_error") or ""),
+                    "hunks": cards,
+                    "accepted": file_accepted,
+                }
+            )
+        if patched:
+            patch["files"] = files
+            self.patches.save(str(patch_id), patch)
+        digest = ""
+        if status == "previewed" and accepted_total > 0:
+            digest = self._hunk_digest_from_cards(patch, files, selection)
+        return {
+            "patch_id": str(patch.get("patch_id") or patch_id),
+            "workspace_id": workspace_id,
+            "status": status,
+            "diff_sha256": str(patch.get("diff_sha256") or ""),
+            "is_git": bool(patch.get("is_git")),
+            "base_branch": str(patch.get("base_branch") or ""),
+            "base_head": str(patch.get("base_head") or ""),
+            "file_count": len(public_files),
+            "files": public_files,
+            "counts": {
+                "accepted": accepted_total,
+                "rejected": rejected_total,
+                "pending": pending_total,
+                "hunks": accepted_total + rejected_total + pending_total,
+            },
+            "accepted_hunk_count": accepted_total,
+            "accepted_files": accepted_paths,
+            "can_apply": bool(status == "previewed" and accepted_total > 0),
+            "approval_digest": digest,
+        }
+
+    def _save_hunk_selection(
+        self, workspace_id: str, patch_id: str, updates: dict[str, str]
+    ) -> dict[str, Any]:
+        patch = self._load_patch_for_workspace(workspace_id, patch_id)
+        if patch.get("status") != "previewed":
+            raise RuntimeError("patch_not_awaiting_approval")
+        files = self._patch_files(patch)
+        valid_ids = {
+            self._hunk_id(file_index, card["index"])
+            for file_index, entry in enumerate(files)
+            for card in self._stored_hunk_cards(entry.get("hunks"))
+        }
+        selection = patch.get("hunk_selection")
+        if not isinstance(selection, dict):
+            selection = {}
+        for hunk_id, hunk_state in updates.items():
+            if hunk_id not in valid_ids:
+                raise ValueError("unknown_hunk")
+            if hunk_state not in ("pending", "accepted", "rejected"):
+                raise ValueError("invalid_hunk_state")
+            selection[hunk_id] = hunk_state
+        patch["hunk_selection"] = selection
+        patch["hunk_selection_updated_ts"] = now_ts()
+        self.patches.save(str(patch_id), patch)
+        return self.hunk_review_state(workspace_id, patch_id)
+
+    def set_hunk_selection(
+        self, workspace_id: str, patch_id: str, hunk_id: str, state: str
+    ) -> dict[str, Any]:
+        """Accept / reject / reset one hunk card. Selecting is never applying."""
+        return self._save_hunk_selection(workspace_id, patch_id, {str(hunk_id or ""): str(state or "")})
+
+    def set_file_hunk_selection(
+        self, workspace_id: str, patch_id: str, relative_path: str, state: str
+    ) -> dict[str, Any]:
+        """Per-file shortcut: accept all or reject all hunks of one file."""
+        patch = self._load_patch_for_workspace(workspace_id, patch_id)
+        files = self._patch_files(patch)
+        updates: dict[str, str] = {}
+        for file_index, entry in enumerate(files):
+            if str(entry.get("relative_path") or "") != str(relative_path or ""):
+                continue
+            for card in self._stored_hunk_cards(entry.get("hunks")):
+                updates[self._hunk_id(file_index, card["index"])] = str(state or "")
+        if not updates:
+            raise ValueError("unknown_hunk_file")
+        return self._save_hunk_selection(workspace_id, patch_id, updates)
+
+    def approve_hunks(
+        self,
+        workspace_id: str,
+        patch_id: str,
+        *,
+        approval_digest: str = "",
+        user_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """Apply ONLY the accepted hunks after an explicit, bound approval.
+
+        Approval is bound to the exact accepted-hunk set, the diff digest, each
+        file's base hash and the branch/HEAD the diff was previewed on.  Any
+        drift (base content, hunk structure, selection digest, branch/HEAD)
+        marks the patch stale and writes nothing.  Every hunk is validated
+        against the exact base before the first write; accepted hunks land via
+        the existing atomic apply path (one reindex, per-file postcondition).
+        """
+        if not user_confirmed:
+            raise PermissionError("explicit_hunk_approval_required")
+        patch = self._load_patch_for_workspace(workspace_id, patch_id)
+        if patch.get("status") != "previewed":
+            raise RuntimeError("patch_not_awaiting_approval")
+        files = self._patch_files(patch)
+        if not files:
+            self._mark_stale(str(patch_id), patch)
+            raise RuntimeError("patch_has_no_files")
+        selection = patch.get("hunk_selection")
+        if not isinstance(selection, dict):
+            selection = {}
+
+        def fail_stale(reason: str) -> None:
+            self._mark_stale(str(patch_id), patch)
+            raise RuntimeError(reason)
+
+        # Stale check 1: the exact reviewed file set and diffs are unchanged.
+        if "diff_sha256" in patch and self._diff_digest(files) != patch.get("diff_sha256"):
+            fail_stale("edit_conflict_diff_changed_since_preview")
+        # Stale check 2: branch/HEAD binding recorded at preview time.
+        binding = self._git_binding(workspace_id)
+        if "is_git" in patch:
+            base_branch = str(patch.get("base_branch") or "")
+            base_head = str(patch.get("base_head") or "")
+            if bool(patch.get("is_git")) != bool(binding["is_git"]) or (
+                binding["is_git"]
+                and (base_branch != binding["branch"] or base_head != binding["head"])
+            ):
+                fail_stale("edit_conflict_branch_or_head_changed_since_preview")
+
+        # Validate every file against its exact base and recompute the
+        # authoritative hunks; the stored hunk digest must still match.
+        hunks_by_path: dict[str, list[Hunk]] = {}
+        base_by_path: dict[str, str] = {}
+        for entry in files:
+            rel = str(entry.get("relative_path") or "")
+            replacement = str(entry.get("replacement") or "")
+            try:
+                base_text, base_sha = self.read_file(workspace_id, rel)
+                _old_sha, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
+            except (OSError, ValueError, KeyError):
+                fail_stale("edit_conflict_file_changed_since_preview")
+            if base_sha != entry.get("old_sha256") or new_sha != entry.get("new_sha256"):
+                fail_stale("edit_conflict_file_changed_since_preview")
+            try:
+                hunks = parse_hunks(diff)
+            except HunkParseError as exc:
+                fail_stale(f"hunk_parse_failed:{exc.code}")
+            stored_digest = str(entry.get("hunk_digest") or "")
+            if stored_digest and hunk_digest(hunks) != stored_digest:
+                fail_stale("hunk_set_drift")
+            hunks_by_path[rel] = hunks
+            base_by_path[rel] = base_text
+
+        # Approval tamper check: the digest must match the current selection,
+        # exact accepted hunk set, diff digest, base hashes and branch/HEAD.
+        current_digest = compute_hunk_approval_digest(
+            patch_id=str(patch.get("patch_id") or patch_id),
+            workspace_id=workspace_id,
+            diff_sha256=str(patch.get("diff_sha256") or ""),
+            is_git=bool(patch.get("is_git")),
+            base_branch=str(patch.get("base_branch") or ""),
+            base_head=str(patch.get("base_head") or ""),
+            files=files,
+            hunks_by_path=hunks_by_path,
+            selection=selection,
+        )
+        accepted_by_path: dict[str, list[int]] = {}
+        for file_index, entry in enumerate(files):
+            rel = str(entry.get("relative_path") or "")
+            picked = [
+                hunk.index
+                for hunk in hunks_by_path.get(rel, [])
+                if str(selection.get(self._hunk_id(file_index, hunk.index)) or "pending") == "accepted"
+            ]
+            if picked:
+                accepted_by_path[rel] = picked
+        if not accepted_by_path:
+            raise RuntimeError("no_hunks_accepted")
+        if not approval_digest or str(approval_digest) != current_digest:
+            fail_stale("approval_digest_mismatch")
+
+        # Build the selective result for each file before the first write.
+        expected_edits: list[dict[str, str]] = []
+        planned: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for entry in files:
+            rel = str(entry.get("relative_path") or "")
+            acceptance = accepted_by_path.get(rel)
+            if not acceptance:
+                skipped.append({"relative_path": rel, "expected_sha256": str(entry.get("old_sha256") or "")})
+                continue
+            hunks = hunks_by_path.get(rel, [])
+            try:
+                result_text = apply_hunks(base_by_path[rel], hunks, acceptance)
+            except HunkApplyError as exc:
+                code = str(getattr(exc, "code", "") or "unclean_apply")
+                fail_stale(f"hunk_apply_failed:{rel}:{code}")
+            expected_edits.append(
+                {
+                    "relative_path": rel,
+                    "replacement": result_text,
+                    "expected_sha256": str(entry.get("old_sha256") or ""),
+                }
+            )
+            planned.append(
+                {
+                    "relative_path": rel,
+                    "replacement": result_text,
+                    "new_sha256": hashlib.sha256(result_text.encode("utf-8")).hexdigest(),
+                    "accepted_hunks": len(acceptance),
+                    "skipped_hunks": len(hunks) - len(acceptance),
+                }
+            )
+
+        undo_context: dict[str, Any] = {
+            "source": "hunks",
+            "patch_id": str(patch_id),
+            "task_id": str(patch.get("task_id") or ""),
+            "task_label": "",
+        }
+        try:
+            preview_task = self.tasks.load(str(patch.get("task_id") or ""))
+        except (KeyError, ValueError):
+            preview_task = None
+        if preview_task is not None:
+            label = str(preview_task.get("instruction") or "").strip()[:160]
+            if label:
+                undo_context["task_label"] = f"{label} ({len(planned)} file hunk apply)"
+        if not undo_context["task_label"]:
+            undo_context["task_label"] = f"{len(planned)}-file hunk apply {patch_id}"
+
+        try:
+            digests = self.apply_edits(
+                workspace_id, expected_edits, user_confirmed=True, context=undo_context
+            )
+        except RuntimeError as exc:
+            if "edit_conflict" in str(exc):
+                self._mark_stale(str(patch_id), patch)
+            raise
+
+        assessment = self._require(workspace_id)
+        index = self.indexes.load(workspace_id) or {}
+        per_file: list[dict[str, Any]] = []
+        for item, digest in zip(planned, digests):
+            rel = item["relative_path"]
+            content, sha = self.read_file(workspace_id, rel)
+            try:
+                mtime_ns = (assessment.workspace_path / rel).stat().st_mtime_ns
+            except OSError:
+                mtime_ns = -1
+            index_entry = (index.get("files") or {}).get(rel) or {}
+            per_file.append(
+                {
+                    "relative_path": rel,
+                    "applied_hunks": item["accepted_hunks"],
+                    "skipped_hunks": item["skipped_hunks"],
+                    "digest_matches": digest == item["new_sha256"],
+                    "content_sha_matches": sha == item["new_sha256"] and content == item["replacement"],
+                    "index_rebuilt": bool(index_entry)
+                    and int(index_entry.get("mtime_ns") or -1) == mtime_ns,
+                    "index_has_path": rel in (index.get("paths") or []),
+                }
+            )
+        skipped_unchanged = True
+        for item in skipped:
+            rel = item["relative_path"]
+            try:
+                _content, sha = self.read_file(workspace_id, rel)
+            except (OSError, ValueError, KeyError):
+                sha = ""
+            if sha != item["expected_sha256"]:
+                skipped_unchanged = False
+        post = {
+            "digest_matches": all(p["digest_matches"] for p in per_file),
+            "content_sha_matches": all(p["content_sha_matches"] for p in per_file),
+            "index_rebuilt": all(p["index_rebuilt"] for p in per_file),
+            "index_has_path": all(p["index_has_path"] for p in per_file),
+            "skipped_unchanged": skipped_unchanged,
+            "index_file_count": int(index.get("file_count") or 0),
+            "file_count": len(per_file),
+            "skipped_file_count": len(skipped),
+            "accepted_hunk_count": sum(p["applied_hunks"] for p in per_file),
+            "skipped_hunk_count": sum(p["skipped_hunks"] for p in per_file),
+            "files": per_file,
+        }
+        verified = bool(
+            post["digest_matches"]
+            and post["content_sha_matches"]
+            and post["index_rebuilt"]
+            and post["index_has_path"]
+            and post["skipped_unchanged"]
+        )
+        patch["postcondition"] = post
+        patch["applied_hunks"] = [
+            {"relative_path": rel, "hunk_index": index_no}
+            for rel, indexes in accepted_by_path.items()
+            for index_no in indexes
+        ]
+        patch["undo_id"] = str(undo_context.get("undo_id") or "")
+        if not verified:
+            patch["status"] = "applied_unverified"
+            self.patches.save(str(patch_id), patch)
+            raise RuntimeError("postcondition_verification_failed")
+        patch["status"] = "applied"
+        patch["applied_ts"] = now_ts()
+        self.patches.save(str(patch_id), patch)
+        task: dict[str, Any] | None = None
+        try:
+            task = self.tasks.load(str(patch.get("task_id") or ""))
+        except (KeyError, ValueError):
+            task = None
+        task_id = str(patch.get("task_id") or "")
+        if task is not None:
+            task.setdefault("events", []).append(
+                {
+                    "stage": f"apply_hunks_{patch.get('kind')}",
+                    "status": "verified" if verified else "unverified",
+                    "files": len(per_file),
+                    "hunks": post["accepted_hunk_count"],
+                }
+            )
+            task["status"] = "fix_applied" if patch.get("kind") == "fix" else "applied"
+            task["updated_ts"] = now_ts()
+            self.tasks.save(task["task_id"], task)
+        first = planned[0]
+        return {
+            "status": "applied",
+            "patch_id": str(patch_id),
+            "task_id": task_id,
+            "relative_path": str(first["relative_path"]),
+            "new_sha256": str(first["new_sha256"]),
+            "files": [
+                {
+                    "relative_path": item["relative_path"],
+                    "new_sha256": item["new_sha256"],
+                    "applied_hunks": item["accepted_hunks"],
+                    "skipped_hunks": item["skipped_hunks"],
+                }
+                for item in planned
+            ],
+            "file_count": len(per_file),
+            "applied_hunk_count": post["accepted_hunk_count"],
+            "skipped_hunk_count": post["skipped_hunk_count"],
+            "skipped_files": [item["relative_path"] for item in skipped],
+            "verified": verified,
+            "postcondition": post,
+            "kind": str(patch.get("kind") or ""),
+            "undo_id": str(undo_context.get("undo_id") or ""),
+            "test": None,
+        }
+
+    # -- one-tap undo (gap #3) ------------------------------------------------
+
+    def undo_history(self, workspace_id: str) -> dict[str, Any]:
+        """Applied/undone change history, newest first (content never exposed)."""
+        entries = [public_undo_entry(entry) for entry in self.undo.entries(workspace_id)]
+        latest = next((e for e in entries if e.get("can_undo")), None)
+        return {
+            "workspace_id": workspace_id,
+            "entries": entries,
+            "entry_count": len(entries),
+            "latest_undo_id": str((latest or {}).get("undo_id") or ""),
+        }
+
+    def _undo_confined_path(self, assessment: ImportAssessment, relative_path: str) -> Path:
+        if (
+            not isinstance(relative_path, str)
+            or not relative_path
+            or "\\" in relative_path
+            or "\x00" in relative_path
+        ):
+            raise RuntimeError("undo_blocked_invalid_path")
+        parts = relative_path.split("/")
+        if any(p in ("", ".", "..") for p in parts) or parts[0] in {".git", ".tmp"}:
+            raise RuntimeError("undo_blocked_invalid_path")
+        root = assessment.workspace_path.resolve()
+        current = root
+        for part in parts:
+            current = current / part
+            if current.is_symlink():
+                raise RuntimeError(f"undo_blocked_symlink_path_rejected:{relative_path}")
+        resolved = current.resolve(strict=False)
+        if not resolved.is_relative_to(root):
+            raise RuntimeError(f"undo_blocked_workspace_path_escape:{relative_path}")
+        return resolved
+
+    def undo_apply(
+        self,
+        workspace_id: str,
+        undo_id: str,
+        *,
+        user_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """Restore the pre-apply snapshot of one applied change.
+
+        The confirmation argument is mandatory in code every time: undo
+        restores and removes files, so no rule or prompt can bypass it.  Undo
+        runs only when every current file hash equals its post-apply hash and
+        the branch/HEAD are unchanged since the apply; any drift blocks the
+        whole undo with zero writes.  A second undo of the same entry is
+        rejected (no redo is claimed).
+        """
+        if not user_confirmed:
+            raise PermissionError("explicit_undo_confirmation_required")
+        assessment = self._require_for_job(workspace_id)
+        try:
+            entry = self.undo.load_entry(str(workspace_id), str(undo_id or ""))
+        except KeyError as exc:
+            raise KeyError("unknown_undo_entry") from exc
+        if entry.get("workspace_id") != workspace_id:
+            raise PermissionError("undo_workspace_mismatch")
+        status = str(entry.get("status") or "")
+        if status == "undone":
+            raise RuntimeError("undo_already_undone")
+        if status != "applied":
+            raise RuntimeError("undo_entry_not_applied")
+        binding = self._git_binding(workspace_id)
+        if bool(entry.get("is_git")) != bool(binding["is_git"]) or (
+            binding["is_git"]
+            and (
+                str(entry.get("base_branch") or "") != str(binding["branch"])
+                or str(entry.get("base_head") or "") != str(binding["head"])
+            )
+        ):
+            raise RuntimeError("undo_blocked_branch_or_head_changed")
+        files = [f for f in (entry.get("files") or []) if isinstance(f, dict)]
+        if not files:
+            raise RuntimeError("undo_entry_has_no_files")
+
+        # Validate every file (reverse order) before the first write.
+        planned: list[dict[str, Any]] = []
+        for item in reversed(files):
+            rel = str(item.get("relative_path") or "")
+            path = self._undo_confined_path(assessment, rel)
+            existed = bool(item.get("existed_before"))
+            post_exists = bool(item.get("post_exists"))
+            pre_text = str(item.get("preimage_text") or "") if existed else ""
+            pre_bytes = pre_text.encode("utf-8")
+            preimage_sha = str(item.get("preimage_sha256") or "")
+            if existed and hashlib.sha256(pre_bytes).hexdigest() != preimage_sha:
+                raise RuntimeError(f"undo_snapshot_corrupt:{rel}")
+            if existed and not path.parent.is_dir():
+                raise RuntimeError(f"undo_blocked_parent_missing:{rel}")
+            current_bytes = b""
+            if post_exists:
+                if path.is_symlink() or not path.is_file():
+                    raise RuntimeError(f"undo_blocked_file_missing:{rel}")
+                current_bytes = path.read_bytes()
+                if hashlib.sha256(current_bytes).hexdigest() != str(item.get("post_sha256") or ""):
+                    raise RuntimeError(f"undo_blocked_file_changed:{rel}")
+            else:
+                if path.exists() or path.is_symlink():
+                    raise RuntimeError(f"undo_blocked_file_recreated:{rel}")
+            planned.append(
+                {
+                    "relative_path": rel,
+                    "path": path,
+                    "restore": existed,
+                    "pre_bytes": pre_bytes,
+                    "preimage_sha256": preimage_sha,
+                    "current_bytes": current_bytes,
+                    "tmp": "",
+                    "done": "",
+                }
+            )
+
+        # Stage every restoration temp file, then apply in reverse order.
+        try:
+            for item in planned:
+                if not item["restore"]:
+                    continue
+                fd, tmp_name = tempfile.mkstemp(prefix=".jumi-undo-", dir=str(item["path"].parent))
+                item["tmp"] = tmp_name
+                with os.fdopen(fd, "wb") as out:
+                    out.write(item["pre_bytes"])
+                    out.flush()
+                    os.fsync(out.fileno())
+            for item in planned:
+                if item["restore"]:
+                    os.replace(item["tmp"], item["path"])
+                    item["tmp"] = ""
+                    item["done"] = "restored"
+                else:
+                    os.unlink(item["path"])
+                    item["done"] = "removed"
+        except BaseException as exc:
+            for item in planned:
+                if item.get("tmp"):
+                    try:
+                        os.unlink(item["tmp"])
+                    except OSError:
+                        pass
+            rollback_ok = True
+            for item in reversed(planned):
+                if not item["done"]:
+                    continue
+                tmp_name = ""
+                try:
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=".jumi-undo-rollback-", dir=str(item["path"].parent)
+                    )
+                    with os.fdopen(fd, "wb") as out:
+                        out.write(item["current_bytes"])
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.replace(tmp_name, item["path"])
+                except OSError:
+                    rollback_ok = False
+                finally:
+                    if tmp_name:
+                        try:
+                            os.unlink(tmp_name)
+                        except OSError:
+                            pass
+            if not rollback_ok:
+                raise RuntimeError("undo_restore_failed_rollback_failed") from exc
+            raise RuntimeError("undo_restore_failed_rolled_back") from exc
+
+        # Postcondition: every file hash is back to its pre-apply value.
+        for item in planned:
+            rel = item["relative_path"]
+            path = item["path"]
+            if item["restore"]:
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != item["preimage_sha256"]:
+                    raise RuntimeError(f"undo_postcondition_failed:{rel}")
+            elif path.exists() or path.is_symlink():
+                raise RuntimeError(f"undo_postcondition_failed:{rel}")
+
+        # Rescan + one reindex through the existing path.
+        from .classifier import classify_repository
+        from .security_report import scan_repository_security
+
+        updated = replace(
+            assessment,
+            compatibility=classify_repository(assessment.workspace_path),
+            security=scan_repository_security(assessment.workspace_path),
+            run_approved_by_user=False,
+            dependency_download_approved=False,
+        )
+        self._assessments[workspace_id] = updated
+        self._reindex_workspace(workspace_id, updated.workspace_path)
+
+        undone_ts = now_ts()
+        self.undo.mark(str(workspace_id), str(undo_id), "undone", extra={"undone_ts": undone_ts})
+        patch_id = str(entry.get("patch_id") or "")
+        if patch_id:
+            try:
+                patch = self.patches.load(patch_id)
+            except (KeyError, ValueError):
+                patch = None
+            if patch is not None and str(patch.get("workspace_id") or "") == workspace_id:
+                patch["status"] = "undone"
+                patch["undone_ts"] = undone_ts
+                self.patches.save(patch_id, patch)
+        task_id = str(entry.get("task_id") or "")
+        if task_id:
+            try:
+                task = self.tasks.load(task_id)
+            except (KeyError, ValueError):
+                task = None
+            if task is not None:
+                task.setdefault("events", []).append(
+                    {
+                        "stage": "undo",
+                        "status": "undone",
+                        "undo_id": str(undo_id),
+                        "files": len(planned),
+                    }
+                )
+                if str(task.get("status") or "") in ("applied", "applied_unverified", "fix_applied"):
+                    task["status"] = "undone"
+                task["updated_ts"] = now_ts()
+                self.tasks.save(task_id, task)
+        restored = [item["relative_path"] for item in planned if item["restore"]]
+        removed = [item["relative_path"] for item in planned if not item["restore"]]
+        return {
+            "status": "undone",
+            "undo_id": str(undo_id),
+            "workspace_id": workspace_id,
+            "patch_id": patch_id,
+            "task_id": task_id,
+            "restored": restored,
+            "removed": removed,
+            "files": [
+                {
+                    "relative_path": item["relative_path"],
+                    "action": "restore" if item["restore"] else "remove",
+                    "preimage_sha256": item["preimage_sha256"],
+                    "verified": True,
+                }
+                for item in planned
+            ],
+            "verified": True,
+            "reindexed": True,
         }
 
     # -- background test job ------------------------------------------------

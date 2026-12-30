@@ -185,6 +185,21 @@ jobs:
             -include-runtime -d /tmp/pocket_isolated_runner_seat.jar 2>&1 | tee /tmp/pocket_isolated_runner.log
           java -jar /tmp/pocket_isolated_runner_seat.jar 2>&1 | tee -a /tmp/pocket_isolated_runner.log
 
+      # Pocket hunk swipe review + one-tap undo seat: pure-JVM checks of the
+      # card wording, swipe direction, apply gate and undo confirmation text,
+      # plus source contracts pinning the per-hunk selection calls, digest-
+      # bound apply, undo history, mandatory confirmation dialog and layout
+      # views across bridge, both hosts and PocketRuntimeActivity.
+      - name: Pocket hunk review + undo seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketHunkReview.kt \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketChangeSet.kt \
+            app/src/test/java/dev/jumi/voice/PocketHunkUndoSeatTest.kt \
+            -include-runtime -d /tmp/pocket_hunk_undo_seat.jar 2>&1 | tee /tmp/pocket_hunk.log
+          java -jar /tmp/pocket_hunk_undo_seat.jar 2>&1 | tee -a /tmp/pocket_hunk.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness

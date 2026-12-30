@@ -6017,6 +6017,156 @@ def pocket_reject_patch(workspace_id, patch_id):
         return _hub_fail(_pocket_error_code(exc))
 
 
+def _pocket_hunk_state_reply(workspace_id, patch_id, state):
+    scrub_obj = _pocket_scrub()
+    payload = scrub_obj(state)
+    counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+    return {
+        "ok": True,
+        "reason": "",
+        "workspace_id": str(workspace_id or ""),
+        "patch_id": str(state.get("patch_id") or patch_id or ""),
+        "status": str(state.get("status") or ""),
+        "hunk_state_json": json.dumps(payload),
+        "state_text": json.dumps(
+            {
+                "status": str(state.get("status") or ""),
+                "counts": counts,
+                "accepted_hunk_count": int(state.get("accepted_hunk_count") or 0),
+                "can_apply": bool(state.get("can_apply")),
+            }
+        ),
+    }
+
+
+def pocket_hunk_state(workspace_id, patch_id):
+    """Hunk cards + persisted per-hunk selections + approval digest (read only)."""
+    try:
+        state = _ensure_hub().pocket.hunk_review_state(
+            str(workspace_id or ""), str(patch_id or "")
+        )
+        return _pocket_hunk_state_reply(workspace_id, patch_id, state)
+    except Exception as exc:  # noqa: BLE001 - boundary never raises
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_hunk_select(workspace_id, patch_id, hunk_id, state):
+    """Accept / reject / reset one hunk card. Selecting is never applying."""
+    try:
+        reply = _ensure_hub().pocket.set_hunk_selection(
+            str(workspace_id or ""), str(patch_id or ""), str(hunk_id or ""), str(state or "")
+        )
+        return _pocket_hunk_state_reply(workspace_id, patch_id, reply)
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_hunk_select_file(workspace_id, patch_id, relative_path, state):
+    """Per-file shortcut: accept all / reject all hunks of one file."""
+    try:
+        reply = _ensure_hub().pocket.set_file_hunk_selection(
+            str(workspace_id or ""),
+            str(patch_id or ""),
+            str(relative_path or ""),
+            str(state or ""),
+        )
+        return _pocket_hunk_state_reply(workspace_id, patch_id, reply)
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_approve_hunks(workspace_id, patch_id, approval_digest, user_confirmed):
+    """Apply ONLY the accepted hunks after an explicit, digest-bound approval."""
+    try:
+        reply = _ensure_hub().pocket.approve_hunks(
+            str(workspace_id or ""),
+            str(patch_id or ""),
+            approval_digest=str(approval_digest or ""),
+            user_confirmed=_bool_arg(user_confirmed),
+        )
+        scrub_obj = _pocket_scrub()
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "task_id": str(reply.get("task_id") or ""),
+            "patch_id": str(reply.get("patch_id") or ""),
+            "status": str(reply.get("status") or ""),
+            "new_sha256": str(reply.get("new_sha256") or ""),
+            "undo_id": str(reply.get("undo_id") or ""),
+            "files_json": json.dumps(
+                scrub_obj(
+                    {
+                        "postcondition": reply.get("postcondition"),
+                        "verified": reply.get("verified"),
+                        "files": reply.get("files") or [],
+                        "file_count": reply.get("file_count") or 0,
+                        "applied_hunk_count": reply.get("applied_hunk_count") or 0,
+                        "skipped_hunk_count": reply.get("skipped_hunk_count") or 0,
+                        "skipped_files": reply.get("skipped_files") or [],
+                    }
+                )
+            ),
+            "state_text": json.dumps(scrub_obj(reply)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_undo_history(workspace_id):
+    """Undo history newest first: task label/time, files, base HEAD, status."""
+    try:
+        history = _ensure_hub().pocket.undo_history(str(workspace_id or ""))
+        scrub_obj = _pocket_scrub()
+        entries = scrub_obj(history.get("entries") or [])
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": "ok",
+            "undo_id": str(history.get("latest_undo_id") or ""),
+            "history_json": json.dumps(entries),
+            "files_json": json.dumps(scrub_obj(history)),
+            "state_text": "entries=%d" % len(entries),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_undo_apply(workspace_id, undo_id, user_confirmed):
+    """One-tap undo: restores the snapshotted preimages after confirmation."""
+    try:
+        reply = _ensure_hub().pocket.undo_apply(
+            str(workspace_id or ""),
+            str(undo_id or ""),
+            user_confirmed=_bool_arg(user_confirmed),
+        )
+        scrub_obj = _pocket_scrub()
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "undo_id": str(reply.get("undo_id") or ""),
+            "patch_id": str(reply.get("patch_id") or ""),
+            "task_id": str(reply.get("task_id") or ""),
+            "status": str(reply.get("status") or ""),
+            "verified": bool(reply.get("verified", False)),
+            "files_json": json.dumps(
+                scrub_obj(
+                    {
+                        "restored": reply.get("restored") or [],
+                        "removed": reply.get("removed") or [],
+                        "files": reply.get("files") or [],
+                        "reindexed": bool(reply.get("reindexed", False)),
+                    }
+                )
+            ),
+            "state_text": json.dumps(scrub_obj(reply)),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
 def pocket_find_references(workspace_id, symbol):
     """Cross-file symbol lookup resolved from the project index."""
     try:

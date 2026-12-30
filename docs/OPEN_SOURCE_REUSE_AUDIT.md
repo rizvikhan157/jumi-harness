@@ -14580,3 +14580,34 @@ files first (`AGENTS.md`, `CLAUDE.md`), then tool-specific files/directories
 rules block injected into the prompt before repository files. None of the four
 TS/Rust loaders was phone-fit as a component, so no component was integrated
 and no pin/attribution/SBOM obligation attaches to shipped code.
+
+---
+
+## Addendum — hunk swipe review + one-tap undo (2026-12-30, gaps #2 and #3)
+
+**Base:** `feat/jumi-beast-architecture` at
+`9739572370b2b3875a2be64fdb25bca599d4dc42`. **No code was vendored, copied
+or linked in this addendum**; two new stdlib-only Jumi modules
+(`jumi_runtime/pocket_runtime/hunks.py`, `undo.py`) and a Kotlin helper
+(`PocketHunkReview.kt`) implement the patterns and are labelled
+**pattern-only** in code. No dependency changed (SBOM and
+THIRD_PARTY_NOTICES untouched).
+
+Licenses were re-verified live on GitHub (2026-12-30) at the pinned commits
+below and the real source files were read before any Jumi code was written.
+Full record: `docs/HUNK_SWIPE_AND_UNDO.md`.
+
+| Source | Canonical repo | Pinned commit | License at pinned SHA | Verdict | Phone-fit / separable component? |
+| --- | --- | --- | --- | --- | --- |
+| java-diff-utils | https://github.com/java-diff-utils/java-diff-utils | `e43aae6da9740942659da9baa4813228b93ef228` | Apache-2.0 (`LICENSE` blob sha `261eeb9e…`) | rejected for gap #2 | No — JVM library (`Patch.applyTo/restore` on `List<T>`); the validating apply path is CPython (Chaquopy), so using it would split the write path into a parallel Kotlin apply |
+| python-unidiff | https://github.com/matiasb/python-unidiff | `926d4ce81da020b19e985796fce389cb278f16a1` | MIT (`LICENSE` blob sha `5502b3da…`) | rejected for gap #2 | Parsing only (`unidiff/patch.py` has no apply/reverse); would add a Chaquopy pip dependency + CI pin + SBOM/notice change for the parsing half only |
+| python-patch | https://github.com/techtonik/python-patch | `249e2af7f372d4b6e6621902e6d3c2a2dfbe5e5d` | **no LICENSE file** | rejected | No-license project — rejected with reason regardless of fit |
+| AndroidX `ItemTouchHelper` | https://github.com/androidx/androidx | `d82fedba27bed3808b14d30a6ac59ae37b6949bb` | Apache-2.0 (`LICENSE.txt` blob sha `e454a525…`) | rejected for gap #2 swipe | No — 109 KB class bound to `RecyclerView.OnItemTouchListener`, `androidx.recyclerview.R`, `ViewCompat` and `android.animation`; the list is a plain `LinearLayout` in a `ScrollView` and off-device seat tests compile without AndroidX |
+
+Patterns taken (reimplemented in Jumi's own code, not copied): git-style
+unified hunks with `\ No newline at end of file` markers, per-hunk
+accept/reject selection bound to a digest over the accepted set + diff +
+base hashes + branch/HEAD, exact-base selective apply with drift/stale
+fail-closed, and a horizontal-drag gesture on plain framework views next to
+visible buttons. None of the four candidates was phone-fit as a component,
+so no pin/attribution/SBOM obligation attaches to shipped code.

@@ -1804,6 +1804,58 @@ object JumiRuntime {
                 ?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
 
+        override fun pocketHunkState(
+            workspaceId: String,
+            patchId: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_hunk_state", workspaceId, patchId)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketHunkSelect(
+            workspaceId: String,
+            patchId: String,
+            hunkId: String,
+            state: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_hunk_select", workspaceId, patchId, hunkId, state)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketHunkSelectFile(
+            workspaceId: String,
+            patchId: String,
+            relativePath: String,
+            state: String,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_hunk_select_file", workspaceId, patchId, relativePath, state)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketApproveHunks(
+            workspaceId: String,
+            patchId: String,
+            approvalDigest: String,
+            userConfirmed: Boolean,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_approve_hunks", workspaceId, patchId, approvalDigest, userConfirmed)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketUndoHistory(workspaceId: String): JumiCoreBridge.PocketReply =
+            wireMap("pocket_undo_history", workspaceId)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketUndoApply(
+            workspaceId: String,
+            undoId: String,
+            userConfirmed: Boolean,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_undo_apply", workspaceId, undoId, userConfirmed)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
         override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
             wireMap("pocket_git_state", workspaceId)?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")

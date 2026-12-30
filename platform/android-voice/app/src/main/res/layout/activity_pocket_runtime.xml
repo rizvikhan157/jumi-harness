@@ -132,6 +132,20 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
+        <TextView
+            android:id="@+id/pocket_hunk_counts_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:text="" />
+
+        <LinearLayout
+            android:id="@+id/pocket_hunk_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
         <CheckBox
             android:id="@+id/pocket_patch_approval_checkbox"
             android:layout_width="match_parent"
@@ -443,6 +457,26 @@
                 android:enabled="false"
                 android:text="Rules: off (inspect first)" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/pocket_undo_history_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:fontFamily="monospace"
+            android:text="Undo history: no applied changes yet." />
+
+        <Button
+            android:id="@+id/pocket_undo_refresh_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Refresh undo history" />
+
+        <LinearLayout
+            android:id="@+id/pocket_undo_history_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
 
         <TextView
             android:id="@+id/pocket_receipt_text"

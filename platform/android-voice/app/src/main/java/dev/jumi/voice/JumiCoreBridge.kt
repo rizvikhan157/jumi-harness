@@ -1194,6 +1194,8 @@ class JumiCoreBridge(private val context: Context) {
         val rulesFilesJson: String = "",
         val rulesEnabled: Boolean = false,
         val rulesActive: Boolean = false,
+        val hunkStateJson: String = "",
+        val undoId: String = "",
     )
 
     interface PocketTransport {
@@ -1270,6 +1272,36 @@ class JumiCoreBridge(private val context: Context) {
             PocketReply(ok = false, reason = "unavailable")
         fun pocketRulesToggle(workspaceId: String, enabled: Boolean): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
+        // Hunk-level swipe review: per-hunk selection state, binding digest and
+        // selective apply of accepted hunks only (never applies while selecting).
+        fun pocketHunkState(workspaceId: String, patchId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketHunkSelect(
+            workspaceId: String,
+            patchId: String,
+            hunkId: String,
+            state: String,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketHunkSelectFile(
+            workspaceId: String,
+            patchId: String,
+            relativePath: String,
+            state: String,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketApproveHunks(
+            workspaceId: String,
+            patchId: String,
+            approvalDigest: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        // One-tap undo: snapshot history + confirmed restore of pre-apply files.
+        fun pocketUndoHistory(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketUndoApply(
+            workspaceId: String,
+            undoId: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
     }
 
     data class CopilotWireReply(
@@ -1505,6 +1537,8 @@ internal object WireReplyParsers {
             rulesFilesJson = map["rules_files_json"]?.toString().orEmpty(),
             rulesEnabled = truthy(map["rules_enabled"]),
             rulesActive = truthy(map["rules_active"]),
+            hunkStateJson = map["hunk_state_json"]?.toString().orEmpty(),
+            undoId = map["undo_id"]?.toString().orEmpty(),
         )
 
     fun copilot(map: Map<String, Any?>): JumiCoreBridge.CopilotWireReply =

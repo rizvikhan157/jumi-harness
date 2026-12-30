@@ -1,14 +1,19 @@
 package dev.jumi.voice.pocketruntime
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -24,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 /**
  * Classic Android Views Activity binding PocketRuntimeUiController.
@@ -149,6 +155,11 @@ class PocketRuntimeActivity : Activity() {
         val rulesToggleBtn = findViewById<Button>(id("pocket_rules_toggle_button"))
         val previewView = findViewById<WebView>(id("pocket_preview_webview"))
         previewWebView = previewView
+        val hunkCountsText = findViewById<TextView>(id("pocket_hunk_counts_text"))
+        val hunkContainer = findViewById<LinearLayout>(id("pocket_hunk_container"))
+        val undoHistoryText = findViewById<TextView>(id("pocket_undo_history_text"))
+        val undoRefreshBtn = findViewById<Button>(id("pocket_undo_refresh_button"))
+        val undoHistoryContainer = findViewById<LinearLayout>(id("pocket_undo_history_container"))
         var pendingEditSha = ""
         var pendingEditPath = ""
         var pendingEditText = ""
@@ -162,6 +173,10 @@ class PocketRuntimeActivity : Activity() {
         var pendingPushBranch = ""
         var populatingCommitFiles = false
         var rulesEnabledState = false
+        // Hunk swipe review (gap #2) + one-tap undo (gap #3) state.
+        var pendingHunkState: PocketHunkReview.ReviewState? = null
+        var approvedHunkDigest = ""
+        var undoEntries: List<PocketHunkReview.UndoEntry> = emptyList()
 
         fun parseJsonArray(raw: String): JSONArray = try {
             JSONArray(raw)
@@ -191,10 +206,22 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        fun clearHunkReview() {
+            pendingHunkState = null
+            approvedHunkDigest = ""
+            hunkContainer.removeAllViews()
+            hunkCountsText.text = ""
+            approvePatchBtn.isEnabled = true
+            approvePatchBtn.text = "Approve & apply patch"
+            patchApprovalBox.isChecked = false
+            patchApprovalBox.text = "I reviewed this exact file set, diff, branch and HEAD"
+        }
+
         fun clearChangeSet() {
             pendingPatchFiles = emptyList()
             patchApprovalBox.isChecked = false
             renderChangeList()
+            clearHunkReview()
         }
 
         fun loadPatchFiles(filesJson: String) {
@@ -384,6 +411,397 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        // -- hunk swipe review (gap #2) + one-tap undo (gap #3) --------------
+        // Kotlin local functions cannot forward-reference each other, so the
+        // three mutually-calling steps are held in typed lambdas declared first.
+        var handleHunkStateReply: (JumiCoreBridge.PocketReply) -> Unit = {}
+        var submitHunkSelection: (String, String, String?) -> Unit = { _, _, _ -> }
+        var confirmUndo: (PocketHunkReview.UndoEntry) -> Unit = {}
+
+        fun parseHunkState(raw: String): PocketHunkReview.ReviewState? {
+            if (raw.isBlank()) return null
+            return try {
+                val obj = JSONObject(raw)
+                val filesArr = obj.optJSONArray("files") ?: JSONArray()
+                val files = mutableListOf<PocketHunkReview.ReviewFile>()
+                val acceptedFiles = mutableListOf<String>()
+                var accepted = 0
+                var rejected = 0
+                var pending = 0
+                for (i in 0 until filesArr.length()) {
+                    val f = filesArr.optJSONObject(i) ?: continue
+                    val path = f.optString("relative_path", "")
+                    val hunkArr = f.optJSONArray("hunks") ?: JSONArray()
+                    val hunks = mutableListOf<PocketHunkReview.Hunk>()
+                    var fileAccepted = 0
+                    for (j in 0 until hunkArr.length()) {
+                        val h = hunkArr.optJSONObject(j) ?: continue
+                        val hunkState = h.optString("state", PocketHunkReview.STATE_PENDING)
+                        if (hunkState == PocketHunkReview.STATE_ACCEPTED) {
+                            accepted++
+                            fileAccepted++
+                        } else if (hunkState == PocketHunkReview.STATE_REJECTED) {
+                            rejected++
+                        } else {
+                            pending++
+                        }
+                        hunks.add(
+                            PocketHunkReview.Hunk(
+                                id = h.optString("id", ""),
+                                fileIndex = h.optInt("file_index", i),
+                                hunkIndex = h.optInt("index", j),
+                                header = h.optString("header", ""),
+                                added = h.optInt("added", 0),
+                                removed = h.optInt("removed", 0),
+                                text = h.optString("text", ""),
+                                state = hunkState,
+                            )
+                        )
+                    }
+                    if (fileAccepted > 0) acceptedFiles.add(path)
+                    files.add(PocketHunkReview.ReviewFile(path, hunks))
+                }
+                PocketHunkReview.ReviewState(
+                    patchId = obj.optString("patch_id", ""),
+                    status = obj.optString("status", ""),
+                    files = files,
+                    approvalDigest = obj.optString("approval_digest", ""),
+                    canApply = obj.optBoolean("can_apply", false),
+                    acceptedHunkCount = accepted,
+                    rejectedHunkCount = rejected,
+                    pendingHunkCount = pending,
+                    acceptedFiles = acceptedFiles,
+                )
+            } catch (t: Throwable) {
+                null
+            }
+        }
+
+        fun hunkStateColor(hunkState: String): Int = when (hunkState) {
+            PocketHunkReview.STATE_ACCEPTED -> Color.parseColor("#7BD88F")
+            PocketHunkReview.STATE_REJECTED -> Color.parseColor("#F28B82")
+            else -> Color.parseColor("#D0D0D0")
+        }
+
+        fun renderHunkCards() {
+            hunkContainer.removeAllViews()
+            val state = pendingHunkState
+            if (state == null || pendingPatchId.isBlank()) {
+                hunkCountsText.text = ""
+                return
+            }
+            hunkCountsText.text =
+                "Hunks: " + PocketHunkReview.countsLabel(
+                    state.acceptedHunkCount,
+                    state.rejectedHunkCount,
+                    state.pendingHunkCount,
+                ) + "\n" + PocketHunkReview.applyButtonLabel(state) +
+                " · swipe right = accept, left = reject, or use the buttons."
+            approvePatchBtn.text = PocketHunkReview.applyButtonLabel(state)
+            approvePatchBtn.isEnabled = state.canApply
+            patchApprovalBox.text = PocketHunkReview.approvalLabel(state)
+            val swipeThreshold = ViewConfiguration.get(this).scaledTouchSlop * 4f
+            for (file in state.files) {
+                if (file.hunks.isEmpty()) continue
+                val fileLabel = TextView(this)
+                fileLabel.text = file.relativePath
+                fileLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                fileLabel.textSize = 13f
+                hunkContainer.addView(fileLabel)
+                val shortcutRow = LinearLayout(this)
+                shortcutRow.orientation = LinearLayout.HORIZONTAL
+                val acceptAll = Button(this)
+                acceptAll.text = "Accept all"
+                acceptAll.isAllCaps = false
+                acceptAll.isEnabled = state.status == "previewed"
+                acceptAll.setOnClickListener {
+                    submitHunkSelection("", PocketHunkReview.STATE_ACCEPTED, file.relativePath)
+                }
+                val rejectAll = Button(this)
+                rejectAll.text = "Reject all"
+                rejectAll.isAllCaps = false
+                rejectAll.isEnabled = state.status == "previewed"
+                rejectAll.setOnClickListener {
+                    submitHunkSelection("", PocketHunkReview.STATE_REJECTED, file.relativePath)
+                }
+                shortcutRow.addView(acceptAll)
+                shortcutRow.addView(rejectAll)
+                hunkContainer.addView(shortcutRow)
+                for (hunk in file.hunks) {
+                    val card = LinearLayout(this)
+                    card.orientation = LinearLayout.VERTICAL
+                    card.setPadding(20, 14, 20, 14)
+                    card.setBackgroundColor(Color.parseColor("#141414"))
+                    val cardParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    )
+                    cardParams.setMargins(0, 8, 0, 8)
+                    card.layoutParams = cardParams
+                    val title = TextView(this)
+                    title.text = PocketHunkReview.cardTitle(file.relativePath, hunk)
+                    title.setTextColor(hunkStateColor(hunk.state))
+                    title.textSize = 13f
+                    title.setTypeface(Typeface.MONOSPACE)
+                    title.setPadding(0, 0, 0, 8)
+                    val body = TextView(this)
+                    body.text = hunk.text
+                    // Collapsed by default; tap the title (or swipe) to review it.
+                    body.visibility = View.GONE
+                    body.textSize = 12f
+                    body.setTypeface(Typeface.MONOSPACE)
+                    val actions = LinearLayout(this)
+                    actions.orientation = LinearLayout.HORIZONTAL
+                    val acceptBtn = Button(this)
+                    acceptBtn.text = "Accept hunk"
+                    acceptBtn.isAllCaps = false
+                    acceptBtn.isEnabled = state.status == "previewed"
+                    acceptBtn.setOnClickListener {
+                        submitHunkSelection(hunk.id, PocketHunkReview.STATE_ACCEPTED, null)
+                    }
+                    val rejectBtn = Button(this)
+                    rejectBtn.text = "Reject hunk"
+                    rejectBtn.isAllCaps = false
+                    rejectBtn.isEnabled = state.status == "previewed"
+                    rejectBtn.setOnClickListener {
+                        submitHunkSelection(hunk.id, PocketHunkReview.STATE_REJECTED, null)
+                    }
+                    actions.addView(acceptBtn)
+                    actions.addView(rejectBtn)
+                    card.addView(title)
+                    card.addView(body)
+                    card.addView(actions)
+
+                    fun attachSwipe(target: View, onTap: () -> Unit) {
+                        var downX = 0f
+                        var downY = 0f
+                        target.setOnTouchListener { _, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    downX = event.rawX
+                                    downY = event.rawY
+                                    true
+                                }
+                                MotionEvent.ACTION_UP -> {
+                                    val dx = event.rawX - downX
+                                    val dy = event.rawY - downY
+                                    val outcome = if (abs(dy) < abs(dx) / 2f) {
+                                        PocketHunkReview.swipeOutcome(dx, swipeThreshold)
+                                    } else {
+                                        null
+                                    }
+                                    if (outcome != null) {
+                                        submitHunkSelection(hunk.id, outcome, null)
+                                    } else {
+                                        onTap()
+                                    }
+                                    true
+                                }
+                                else -> true
+                            }
+                        }
+                    }
+                    attachSwipe(title) {
+                        body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    }
+                    attachSwipe(card) { }
+                    hunkContainer.addView(card)
+                }
+            }
+        }
+
+        handleHunkStateReply = fun(reply: JumiCoreBridge.PocketReply) {
+            if (!reply.ok) {
+                hunkCountsText.text = "Hunk review unavailable: ${reply.reason.ifBlank { "unknown" }}"
+                return
+            }
+            val parsed = parseHunkState(reply.hunkStateJson)
+            if (parsed == null) {
+                hunkCountsText.text = "Hunk review unavailable: unreadable state"
+                return
+            }
+            pendingHunkState = parsed
+            renderHunkCards()
+        }
+
+        fun refreshHunkState(wid: String, patchId: String) {
+            if (patchId.isBlank()) return
+            val transport = pocketTransport() ?: return
+            executor.execute {
+                val reply = transport.pocketHunkState(wid, patchId)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId == wid && pendingPatchId == patchId) {
+                        handleHunkStateReply(reply)
+                    }
+                }
+            }
+        }
+
+        submitHunkSelection = fun(hunkId: String, newState: String, filePath: String?) {
+            val wid = controller.activeInspection?.workspaceId ?: return
+            val state = pendingHunkState ?: return
+            val patchId = pendingPatchId.ifBlank { state.patchId }
+            if (patchId.isBlank()) return
+            val transport = pocketTransport() ?: run {
+                hunkCountsText.text = "Pocket Runtime transport unavailable."
+                return
+            }
+            if (state.status != "previewed") {
+                hunkCountsText.text = "This patch is no longer awaiting hunk review."
+                return
+            }
+            // A selection change invalidates any ticked approval: the digest
+            // is bound to the exact accepted-hunk set.
+            patchApprovalBox.isChecked = false
+            approvedHunkDigest = ""
+            hunkCountsText.text = "Saving hunk selection..."
+            executor.execute {
+                val reply = if (filePath != null) {
+                    transport.pocketHunkSelectFile(wid, patchId, filePath, newState)
+                } else {
+                    transport.pocketHunkSelect(wid, patchId, hunkId, newState)
+                }
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId == wid && pendingPatchId == patchId) {
+                        handleHunkStateReply(reply)
+                    }
+                }
+            }
+        }
+
+        fun parseStringList(obj: JSONObject, key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i, "")
+                if (value.isNotBlank()) out.add(value)
+            }
+            return out
+        }
+
+        fun parseUndoFilePaths(obj: JSONObject): List<String> {
+            val arr = obj.optJSONArray("files") ?: return emptyList()
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val f = arr.optJSONObject(i) ?: continue
+                val path = f.optString("relative_path", "")
+                if (path.isNotBlank()) out.add(path)
+            }
+            return out
+        }
+
+        fun parseUndoEntries(raw: String): List<PocketHunkReview.UndoEntry> {
+            val arr = parseJsonArray(raw)
+            val out = mutableListOf<PocketHunkReview.UndoEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    PocketHunkReview.UndoEntry(
+                        undoId = o.optString("undo_id", ""),
+                        taskLabel = o.optString("task_label", ""),
+                        status = o.optString("status", ""),
+                        appliedTs = o.optDouble("applied_ts", 0.0),
+                        baseHead = o.optString("base_head", ""),
+                        baseBranch = o.optString("base_branch", ""),
+                        restoreFiles = parseStringList(o, "restore_files"),
+                        removeFiles = parseStringList(o, "remove_files"),
+                        files = parseUndoFilePaths(o),
+                        canUndo = o.optBoolean("can_undo", false),
+                    )
+                )
+            }
+            return out
+        }
+
+        fun renderUndoHistory() {
+            undoHistoryContainer.removeAllViews()
+            if (undoEntries.isEmpty()) {
+                undoHistoryText.text = "Undo history: no applied changes yet."
+                return
+            }
+            undoHistoryText.text = "Undo history (latest first)"
+            for (entry in undoEntries) {
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                val label = TextView(this)
+                label.text = PocketHunkReview.undoHistoryLine(entry)
+                label.textSize = 12f
+                label.setTypeface(Typeface.MONOSPACE)
+                label.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                )
+                val undoBtn = Button(this)
+                undoBtn.text = if (entry.status == "undone") "Undone" else "Undo"
+                undoBtn.isAllCaps = false
+                undoBtn.isEnabled = PocketHunkReview.canUndo(entry.status, entry.undoId.isNotBlank())
+                undoBtn.setOnClickListener { confirmUndo(entry) }
+                row.addView(label)
+                row.addView(undoBtn)
+                undoHistoryContainer.addView(row)
+            }
+        }
+
+        fun refreshUndoHistory(wid: String) {
+            val transport = pocketTransport() ?: return
+            executor.execute {
+                val reply = transport.pocketUndoHistory(wid)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                    if (!reply.ok) {
+                        undoHistoryText.text = "Undo history unavailable: ${reply.reason.ifBlank { "unknown" }}"
+                        return@runOnUiThread
+                    }
+                    undoEntries = parseUndoEntries(reply.historyJson)
+                    renderUndoHistory()
+                }
+            }
+        }
+
+        fun runUndo(wid: String, undoId: String) {
+            val transport = pocketTransport() ?: run {
+                undoHistoryText.text = "Pocket Runtime transport unavailable."
+                return
+            }
+            undoHistoryText.text = "Restoring pre-apply files (checking hashes + branch/HEAD)..."
+            executor.execute {
+                val reply = transport.pocketUndoApply(wid, undoId, true)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                    if (!reply.ok) {
+                        undoHistoryText.text =
+                            "Undo blocked: ${reply.reason.ifBlank { "unknown" }}. Nothing was written."
+                    } else {
+                        undoHistoryText.text = "Undone and verified (${reply.undoId})."
+                        refreshGitState(wid)
+                    }
+                    refreshUndoHistory(wid)
+                }
+            }
+        }
+
+        // Mandatory confirmation every time: undo restores/deletes files, and
+        // only the positive button of this dialog calls the undo transport.
+        confirmUndo = fun(entry: PocketHunkReview.UndoEntry) {
+            val wid = controller.activeInspection?.workspaceId ?: return
+            val gate = PocketHunkReview.undoGateReason(entry, confirmed = true)
+            if (gate != null) {
+                undoHistoryText.text = gate
+                return
+            }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle(PocketHunkReview.undoConfirmationTitle())
+                .setMessage(PocketHunkReview.undoConfirmationText(entry))
+                .setNegativeButton("Cancel") { d, _ -> d.dismiss() }
+                .setPositiveButton("Undo") { d, _ ->
+                    d.dismiss()
+                    runUndo(wid, entry.undoId)
+                }
+                .create()
+            dialog.show()
+        }
+
         runBtn.isEnabled = false
         depsBox.isEnabled = false
 
@@ -414,6 +832,7 @@ class PocketRuntimeActivity : Activity() {
                     pushNetworkBox.isChecked = false
                     refreshGitState(state.workspaceId)
                     refreshRulesState(state.workspaceId)
+                    refreshUndoHistory(state.workspaceId)
                 }
                 return@setOnClickListener
             }
@@ -478,6 +897,7 @@ class PocketRuntimeActivity : Activity() {
                     pushNetworkBox.isChecked = false
                     refreshGitState(reply.workspaceId)
                     refreshRulesState(reply.workspaceId)
+                    refreshUndoHistory(reply.workspaceId)
                 }
             }
         }
@@ -621,6 +1041,7 @@ class PocketRuntimeActivity : Activity() {
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
                         diffText.text = "Edit applied (${reply.newSha256.take(12)}). Re-inspect before running."
+                        refreshUndoHistory(inspection.workspaceId)
                     }
                 }
             }
@@ -652,13 +1073,15 @@ class PocketRuntimeActivity : Activity() {
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
                         loadPatchFiles(reply.patchFilesJson)
+                        refreshHunkState(wid, reply.patchId)
                         val baseNote = if (reply.branch.isNotBlank() || reply.headCommit.isNotBlank()) {
                             "\nBound to branch ${reply.branch.ifBlank { "(detached)" }} @ ${reply.headCommit.take(7)}."
                         } else {
                             "\nSnapshot workspace (no Git history)."
                         }
                         diffText.text = reply.diffText.ifBlank { "No file changes in this diff." } + baseNote +
-                            "\n\nReview the diff, then tap Approve & apply patch."
+                            "\n\nReview each hunk card: swipe right to accept, left to reject (or use the buttons), " +
+                            "then tick approval and tap Apply."
                     }
                 }
             }
@@ -671,26 +1094,80 @@ class PocketRuntimeActivity : Activity() {
                 diffText.text = blocked
                 return@setOnClickListener
             }
+            val hunkState = pendingHunkState
+            if (hunkState == null) {
+                // No hunk cards for this patch record: fall back to the
+                // existing file-level apply path (still explicit approval and
+                // still snapshotted for one-tap undo).
+                val transport = pocketTransport() ?: run {
+                    diffText.text = "Pocket Runtime transport unavailable."
+                    return@setOnClickListener
+                }
+                val patchId = pendingPatchId
+                diffText.text = "Applying the explicitly approved change set (file-level)..."
+                executor.execute {
+                    val reply = transport.pocketApprovePatch(wid, patchId, true)
+                    runOnUiThread {
+                        pendingPatchId = ""
+                        clearChangeSet()
+                        if (!reply.ok) {
+                            diffText.text = "Blocked: ${reply.reason}"
+                        } else {
+                            if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
+                            approveBox.isChecked = false
+                            controller.onUserApprovalChanged(false, false)
+                            runBtn.isEnabled = false
+                            diffText.text = "Change set applied and verified (${reply.newSha256.take(12)}). " +
+                                "An undo entry was saved — see Undo history."
+                            refreshGitState(wid)
+                            refreshUndoHistory(wid)
+                        }
+                    }
+                }
+                return@setOnClickListener
+            }
+            val hunkBlocked = PocketHunkReview.applyGateReason(
+                pendingPatchId.isNotBlank(), hunkState, patchApprovalBox.isChecked,
+            )
+            if (hunkBlocked != null) {
+                diffText.text = hunkBlocked
+                return@setOnClickListener
+            }
+            // The approval tap names the files and accepted-hunk count and is
+            // bound to the digest captured when the box was ticked. If the
+            // selection changed after ticking, the digest no longer matches.
+            val digest = approvedHunkDigest
+            if (digest.isBlank() || digest != hunkState.approvalDigest) {
+                patchApprovalBox.isChecked = false
+                approvedHunkDigest = ""
+                diffText.text = "The accepted hunk set changed — tick the approval box again for the current selection."
+                return@setOnClickListener
+            }
             val transport = pocketTransport() ?: run {
                 diffText.text = "Pocket Runtime transport unavailable."
                 return@setOnClickListener
             }
             val patchId = pendingPatchId
-            diffText.text = "Applying the explicitly approved change set..."
+            val acceptedCount = hunkState.acceptedHunkCount
+            val filesLabel = hunkState.acceptedFilesLabel
+            diffText.text = "Applying $acceptedCount accepted ${PocketHunkReview.hunkWord(acceptedCount)} to: $filesLabel..."
             executor.execute {
-                val reply = transport.pocketApprovePatch(wid, patchId, true)
+                val reply = transport.pocketApproveHunks(wid, patchId, digest, true)
                 runOnUiThread {
                     pendingPatchId = ""
                     clearChangeSet()
                     if (!reply.ok) {
-                        diffText.text = "Blocked: ${reply.reason}"
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "apply_failed" }}. Nothing was written."
                     } else {
                         if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
                         approveBox.isChecked = false
                         controller.onUserApprovalChanged(false, false)
                         runBtn.isEnabled = false
-                        diffText.text = "Change set applied and verified (${reply.newSha256.take(12)}). " +
+                        diffText.text = "Applied $acceptedCount accepted ${PocketHunkReview.hunkWord(acceptedCount)} " +
+                            "and verified (${reply.newSha256.take(12)}). An undo entry was saved — see Undo history. " +
                             "An edit clears run approval: check the approval box again before running tests."
+                        refreshGitState(wid)
+                        refreshUndoHistory(wid)
                     }
                 }
             }
@@ -799,8 +1276,10 @@ class PocketRuntimeActivity : Activity() {
                         pendingPatchId = reply.patchId
                         if (reply.taskId.isNotBlank()) activeTaskId = reply.taskId
                         loadPatchFiles(reply.patchFilesJson)
+                        refreshHunkState(wid, reply.patchId)
                         diffText.text = reply.diffText.ifBlank { "No file changes in this fix." } +
-                            "\n\nReview the fix diff, then tap Approve & apply patch."
+                            "\n\nReview each fix hunk card (swipe right = accept, left = reject), " +
+                            "then tick approval and tap Apply."
                     }
                 }
             }
@@ -853,6 +1332,22 @@ class PocketRuntimeActivity : Activity() {
         }
         approveBox.setOnCheckedChangeListener { _, _ -> syncApproval() }
         depsBox.setOnCheckedChangeListener { _, _ -> syncApproval() }
+
+        // Ticking binds the approval to the exact accepted-hunk set of that
+        // moment; any later selection change unticks and clears the digest.
+        patchApprovalBox.setOnCheckedChangeListener { _, checked ->
+            approvedHunkDigest = if (checked) (pendingHunkState?.approvalDigest ?: "") else ""
+        }
+
+        undoRefreshBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                undoHistoryText.text = "Inspect a repository first."
+            } else {
+                undoHistoryText.text = "Reading undo history..."
+                refreshUndoHistory(wid)
+            }
+        }
 
         runBtn.setOnClickListener {
             val inspection = controller.activeInspection ?: return@setOnClickListener
