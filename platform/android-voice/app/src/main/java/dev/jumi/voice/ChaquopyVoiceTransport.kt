@@ -2063,6 +2063,61 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         }
     }
 
+    /**
+     * Jumi Flex bridge (30 Dec 2026): flat string maps from the Python
+     * `android_bridge.flex_*` functions. Status/save carry no API key; the
+     * transient key is only passed into `flex_test` straight from Keystore
+     * custody on a user tap and is never logged or persisted here.
+     */
+    private fun flexCall(fn: String, vararg args: Any?): Map<String, String> {
+        val mod = module ?: return mapOf("ok" to "false", "reason" to "runtime_not_loaded")
+        return try {
+            val result = mod.callAttr(fn, *args)
+                ?: return mapOf("ok" to "false", "reason" to "null_result")
+            val raw = result.asMap()
+                ?: return mapOf("ok" to "false", "reason" to "not_a_dict")
+            raw.entries.associate { entry ->
+                val value = entry.value?.toString().orEmpty().let { s ->
+                    if (s == "True" || s == "False") s.lowercase() else s
+                }
+                entry.key.toString() to value
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "python flex call '$fn' failed", t)
+            mapOf("ok" to "false", "reason" to "python_error")
+        }
+    }
+
+    fun flexStatus(): Map<String, String> = flexCall("flex_status")
+
+    fun flexSave(
+        providerId: String,
+        model: String,
+        baseUrl: String,
+        keyPresent: Boolean,
+        removeKey: Boolean,
+    ): Map<String, String> = flexCall(
+        "flex_save", providerId, model, baseUrl, keyPresent, removeKey,
+    )
+
+    fun flexTest(
+        providerId: String,
+        model: String,
+        baseUrl: String,
+        apiKey: String,
+        userTapped: Boolean,
+    ): Map<String, String> = flexCall(
+        "flex_test", providerId, model, baseUrl, apiKey, userTapped,
+    )
+
+    fun flexSetMode(mode: String): Map<String, String> = flexCall("flex_set_mode", mode)
+
+    fun flexSetActiveModel(choice: String): Map<String, String> =
+        flexCall("flex_set_active_model", choice)
+
+    fun flexSaveAndUse(flexMode: String): Map<String, String> =
+        flexCall("flex_save_and_use", flexMode)
+
     override fun hubExecute(text: String, workspaceId: String): JumiCoreBridge.HubReply {
         val mod = module ?: return JumiCoreBridge.HubReply(ok = false, reason = "runtime_not_loaded")
         return try {

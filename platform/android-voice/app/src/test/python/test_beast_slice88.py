@@ -595,8 +595,9 @@ def test_muted_token_unchanged_inventory_slice88():
         if n:
             per_file[path.name] = n
             total += n
-    assert total == 59  # Slice 140 bump -> 58; relay-token episode: +1 token field muted hint -> 59
-    assert per_file == {"MainActivity.kt": 56,  # Slice 140: 55; relay-token episode: +1 token field = 56
+    assert total == 65  # Slice 140: 59; Jumi Flex episode: +6 muted usages -> 65
+    assert per_file == {"JumiFlexActivity.kt": 5,  # Jumi Flex setup: labels/status/hints (+5)
+                        "MainActivity.kt": 57,  # Slice 140: 56; Jumi Flex sheet subtitle -> 57
                         "SharedProjectsActivity.kt": 2,
                         "QrScanActivity.kt": 1}
 

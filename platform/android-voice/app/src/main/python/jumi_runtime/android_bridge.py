@@ -7368,6 +7368,96 @@ def voice_pack_auto_status():
         })
 
 
+_FLEX_SERVICE = None
+
+
+def _flex_service():
+    global _FLEX_SERVICE
+    if _FLEX_SERVICE is None:
+        from .flex_providers import FlexService, FlexSettingsStore
+        from .pocket_runtime.egress import EgressLedger
+
+        root = Path(str(_hub_root()))
+        _FLEX_SERVICE = FlexService(
+            FlexSettingsStore(root / "flex_settings.json"),
+            ledger=EgressLedger(root / "flex_egress.jsonl"),
+        )
+    return _FLEX_SERVICE
+
+
+def _flat(value):
+    out = {}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, bool):
+                out[str(key)] = "true" if item else "false"
+            elif isinstance(item, (list, dict)):
+                out[str(key)] = json.dumps(item, default=str)
+            elif item is None:
+                out[str(key)] = ""
+            else:
+                out[str(key)] = str(item)
+    return out
+
+
+def flex_status():
+    """Flex setup/pill status for the Kotlin host. Never returns a key."""
+    try:
+        return _flat(_flex_service().status())
+    except Exception as exc:  # noqa: BLE001
+        return _flat({"ok": False, "reason": type(exc).__name__,
+                      "active_model": "jumi2", "flex_mode": "ask"})
+
+
+def flex_save(provider_id, model, base_url="", key_present=False, remove_key=False):
+    """Persist Flex config metadata; the raw key stays in Keystore custody."""
+    try:
+        res = _flex_service().save_config(
+            str(provider_id or ""), str(model or ""), str(base_url or ""),
+            key_present=_bool_arg(key_present),
+            remove_key=_bool_arg(remove_key),
+        )
+        return _flat(res)
+    except Exception as exc:  # noqa: BLE001
+        return _flat({"ok": False, "reason": type(exc).__name__})
+
+
+def flex_test(provider_id, model, base_url="", api_key="", user_tapped=False):
+    """Light test request only on a user tap; transient key from Keystore."""
+    try:
+        res = _flex_service().test_connection(
+            str(provider_id or ""), str(model or ""), str(base_url or ""),
+            api_key=str(api_key or ""),
+            user_tapped=_bool_arg(user_tapped),
+        )
+        return _flat(res)
+    except Exception as exc:  # noqa: BLE001
+        return _flat({"ok": False, "status": "network_failed",
+                      "reason": type(exc).__name__, "connected": False})
+
+
+def flex_set_mode(mode):
+    try:
+        return _flat(_flex_service().set_mode(str(mode or "")))
+    except Exception as exc:  # noqa: BLE001
+        return _flat({"ok": False, "reason": type(exc).__name__})
+
+
+def flex_set_active_model(choice):
+    try:
+        return _flat(_flex_service().set_active_model(str(choice or "")))
+    except Exception as exc:  # noqa: BLE001
+        return _flat({"ok": False, "reason": type(exc).__name__})
+
+
+def flex_save_and_use(flex_mode=None):
+    try:
+        mode = None if flex_mode in (None, "") else str(flex_mode)
+        return _flat(_flex_service().save_and_use(mode))
+    except Exception as exc:  # noqa: BLE001
+        return _flat({"ok": False, "reason": type(exc).__name__})
+
+
 def _hub_latest_workspace_id(hub):
     try:
         rows = [w for w in hub.copilot.list_workspaces()

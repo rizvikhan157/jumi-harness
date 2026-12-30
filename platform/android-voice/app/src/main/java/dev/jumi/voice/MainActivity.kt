@@ -31,6 +31,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import dev.jumi.voice.flex.AndroidFlexModelPrefs
+import dev.jumi.voice.flex.FlexModel
+import dev.jumi.voice.flex.FlexUiModel
 import dev.jumi.voice.shell.CoworkerProgress
 import dev.jumi.voice.shell.JumiMode
 import dev.jumi.voice.shell.JumiModeBarView
@@ -246,6 +249,8 @@ class MainActivity : AppCompatActivity() {
     private var learningPreviewId: String = ""
     private var learningDestination: String = ""
     private lateinit var composerBar: LinearLayout
+    private lateinit var modelPillButton: Button
+    private lateinit var flexSetupButton: Button
     private var detailsVisible = false
 
     private val transcriptListener: (List<JumiTranscriptLog.Entry>) -> Unit = { renderLog(it) }
@@ -366,6 +371,12 @@ class MainActivity : AppCompatActivity() {
         assistantButton = Button(this).apply {
             text = getString(R.string.set_as_assistant)
             setOnClickListener { requestAssistantRole() }
+        }
+        flexSetupButton = Button(this).apply {
+            text = getString(R.string.flex_setup_button)
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, JumiFlexActivity::class.java))
+            }
         }
         // Assistant-role diagnostic. The user cannot run adb, so the app must be
         // able to say for itself whether Android has granted the assistant role.
@@ -637,6 +648,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(toggleButton)
         root.addView(pauseButton)
         root.addView(assistantButton)
+        root.addView(flexSetupButton)
         root.addView(roleText)
         root.addView(languageButton)
         root.addView(testButton)
@@ -927,6 +939,29 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setOnClickListener { v -> showAttachMenu(v) }
         }
+        // Jumi Flex model pill beside the "+" button (left of the composer).
+        // Shows the active model label (Jumi^2 / Jumi Flex); tap opens the
+        // "Choose a model" sheet with exactly two rows.
+        modelPillButton = Button(this).apply {
+            text = FlexUiModel.pillLabel(FlexPrefs.activeModel(this@MainActivity))
+            contentDescription = getString(R.string.flex_model_pill_desc)
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            background = pillBackground(R.color.jumi_surface_raised, R.color.jumi_border, 18)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = dp(40)
+            val padH = dp(12)
+            setPadding(padH, dp(6), padH, dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener { showModelPickerSheet() }
+        }
         chatInput = EditText(this).apply {
             hint = getString(R.string.chat_hint)
             textSize = 16f
@@ -988,6 +1023,7 @@ class MainActivity : AppCompatActivity() {
         }
         composerBar = composer
         composer.addView(plusButton)
+        composer.addView(modelPillButton)
         composer.addView(chatInput)
         composer.addView(micButton)
         composer.addView(callButton)
@@ -6885,6 +6921,82 @@ class MainActivity : AppCompatActivity() {
         }
         currentMode = JumiMode.COWORKER
         modeBar?.show(JumiMode.COWORKER)
+        updateModelPill()
+    }
+
+    /** Jumi Flex model pill: shows the active model label next to "+". */
+    private fun updateModelPill() {
+        if (!::modelPillButton.isInitialized) return
+        modelPillButton.text = FlexUiModel.pillLabel(FlexPrefs.activeModel(this))
+    }
+
+    /**
+     * "Choose a model" sheet: exactly two rows in the required order
+     * (Jumi^2 - Default, Jumi Flex - Bring your API to power Jumi Harness),
+     * a checkmark on the selected row, and Done persists the choice and
+     * updates the pill. Provider presets are never rows here; they live on
+     * the Jumi Flex setup screen.
+     */
+    private fun showModelPickerSheet() {
+        val selected = FlexUiModel.fromId(FlexPrefs.activeModel(this))
+        var chosen: FlexModel = selected
+        val checks = mutableMapOf<FlexModel, TextView>()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val rows = FlexUiModel.rows(selected.id)
+        for (row in rows) {
+            val check = TextView(this).apply {
+                text = row.checkmark
+                textSize = 18f
+                setTextColor(ContextCompat.getColor(context, R.color.jumi_primary))
+                setPadding(dp(10), 0, 0, 0)
+            }
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            texts.addView(TextView(this).apply {
+                text = row.title
+                textSize = 16f
+                setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            })
+            texts.addView(TextView(this).apply {
+                text = row.subtitle
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
+            })
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                setPadding(0, dp(10), 0, dp(10))
+                addView(texts)
+                addView(check)
+                setOnClickListener {
+                    chosen = row.model
+                    for ((model, view) in checks) {
+                        view.text = if (model == chosen) FlexUiModel.CHECKMARK else ""
+                    }
+                }
+            }
+            checks[row.model] = check
+            box.addView(line)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.flex_model_picker_title)
+            .setView(box)
+            .setPositiveButton(R.string.flex_done) { _, _ ->
+                val picked = FlexUiModel.finishPicker(chosen, AndroidFlexModelPrefs(this))
+                updateModelPill()
+                if (picked == FlexModel.FLEX && !FlexPrefs.verified(this)) {
+                    startActivity(Intent(this, JumiFlexActivity::class.java))
+                }
+            }
+            .show()
     }
 
     override fun onBackPressed() {

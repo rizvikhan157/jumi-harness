@@ -118,7 +118,7 @@ def test_counts_disclosed_140():
     # Pins the disclosed Slice 140 count bumps also made in
     # slices 72/86/87: picker+member avatars and muted texts.
     main = _main()
-    assert main.count("R.color.jumi_text_muted") == 56  # relay-token episode: +1 token field
+    assert main.count("R.color.jumi_text_muted") == 57  # Jumi Flex sheet subtitle -> 57 (was 56)
     assert main.count("LinearLayout.LayoutParams(dp(48), dp(48))") == 8  # Product Recovery: +mic, call icon, send icon
     assert main.count("minimumHeight = dp(48)") >= 3
 

@@ -153,6 +153,14 @@
             android:theme="@style/Theme.JumiVoice"
             android:label="@string/voice_entry_label" />
 
+        <!-- Jumi Flex setup (bring-your-own-key provider connect). Internal
+             only, no new permission; the API key lives in Keystore custody. -->
+        <activity
+            android:name=".JumiFlexActivity"
+            android:exported="false"
+            android:label="@string/flex_setup_title"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Slice 105: daily learning check alarm. Not exported;
              the receiver only flags a pending due-check for the
              next app open, it never writes learning data. -->

@@ -248,20 +248,20 @@ jobs:
             -include-runtime -d /tmp/voice_entry_seat.jar 2>&1 | tee /tmp/voice_entry.log
           java -jar /tmp/voice_entry_seat.jar 2>&1 | tee -a /tmp/voice_entry.log
 
-      # TinyASR seat (30 Dec 2026): pure-JVM checks of the Kotlin engine state
-      # machine (ready / unavailable / error / release + provider labelling)
-      # plus source contracts pinning the JNI bridge, the Kotlin engine, the
-      # session + entry wiring, the Rust wrapper crate (pinned tinyasr commit
-      # and jni 0.21.1), the TTS fixture hashes and the CI native/decode steps.
-      # No device/Pixel claim.
-      - name: TinyASR seat
+      # Jumi Flex seat (30 Dec 2026): pure-JVM checks of the 2-row "Choose a
+      # model" sheet (exact order/titles/subtitles), pill label, checkmark +
+      # Done persistence, Off/Ask/Auto default, six provider presets with no
+      # hard-coded model name, plus source contracts for the composer pill
+      # placement, the Flex setup screen, Keystore custody, the manifest and
+      # strings. No device, live API or network claim.
+      - name: Jumi Flex seat
         run: |
           set -euo pipefail
           kotlinc \
-            app/src/main/java/dev/jumi/voice/tinyasr/TinyAsrState.kt \
-            app/src/test/java/dev/jumi/voice/TinyAsrSeatTest.kt \
-            -include-runtime -d /tmp/tinyasr_seat.jar 2>&1 | tee /tmp/tinyasr_seat.log
-          java -jar /tmp/tinyasr_seat.jar 2>&1 | tee -a /tmp/tinyasr_seat.log
+            app/src/main/java/dev/jumi/voice/flex/FlexUiModel.kt \
+            app/src/test/java/dev/jumi/voice/FlexSeatTest.kt \
+            -include-runtime -d /tmp/flex_seat.jar 2>&1 | tee /tmp/flex_seat.log
+          java -jar /tmp/flex_seat.jar 2>&1 | tee -a /tmp/flex_seat.log
 
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
