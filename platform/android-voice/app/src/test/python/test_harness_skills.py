@@ -929,6 +929,7 @@ class TestCiWorkflowAndRecords(unittest.TestCase):
         "gradle/actions/setup-gradle@v4",
         "android-actions/setup-android@v3",
         "actions/upload-artifact@v4",
+        "actions/download-artifact@v4",
     }
 
     def test_workflow_actions_are_pinned_to_proven_versions(self) -> None:

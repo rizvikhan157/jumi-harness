@@ -9,6 +9,7 @@ import android.service.voice.VoiceInteractionSession
 import android.util.Log
 import android.view.Gravity
 import android.widget.TextView
+import dev.jumi.voice.tinyasr.TinyAsrEngine
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -253,7 +254,25 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
      */
     private fun transcribe(samples: FloatArray): String? {
         val preferred = prefs.responseLanguage
+        // Seated TinyASR engine first: it decodes only when the verified pack
+        // for this language is present. The label says "tinyasr" only when
+        // TinyASR actually decoded; JumiAsr below is labelled as fallback.
+        if (TinyAsrEngine.resolvePackId(preferred) != null) {
+            val tiny = TinyAsrEngine.shared(appContext)
+            val tinyText = tiny.transcribe(samples, preferred)
+            if (!tinyText.isNullOrBlank()) {
+                Log.i(TAG, "ASR provider=tinyasr pack=${tiny.state.packId} lang=${tiny.state.lang}")
+                JumiTranscriptLog.record("asr", "provider=tinyasr pack=${tiny.state.packId}")
+                return tinyText
+            }
+            JumiTranscriptLog.record(
+                "asr",
+                "provider=tinyasr_unavailable reason=" +
+                    tiny.state.reason.ifBlank { "tinyasr_pack_missing" },
+            )
+        }
         if (asr.load(preferred)) {
+            JumiTranscriptLog.record("asr", "provider=jumi_asr_fallback reason=tinyasr_unavailable")
             return asr.transcribe(samples)
         }
         Log.w(TAG, "No ASR model for $preferred; trying fallback")
@@ -418,6 +437,10 @@ class JumiVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
         }
         record = null
         asr.release()
+        try {
+            TinyAsrEngine.shared(appContext).release()
+        } catch (_: Throwable) {
+        }
         // Deliberately NOT calling tts.stop() here: the utterance is awaited in
         // finishWithSpeech() before finish(), and stopping here was what silenced
         // every response on a real device.

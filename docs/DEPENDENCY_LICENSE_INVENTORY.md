@@ -3362,7 +3362,7 @@ Nous Research; fork notice is OAuth-client only, not this module);
 `drop_expired`/`evict_oldest`/`publish_lru` copied verbatim into
 `jumi_runtime/bounded_cache.py` (stdlib only, no new dependency;
 `live_loop_table` not copied). THIRD_PARTY_NOTICES.md is now
-374962 bytes, sha256 `b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`, root == bundled asset
+379863 bytes, sha256 `94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`, root == bundled asset
 (Appendix 5, Slice 99; superseding the Slice 97 state of 327308 bytes /
 `07ce95f8cdc747a2f200a3fa84b98fe399051c8ba6f9fdb8b9edc70638e50f48`, Appendix 4). Historical slice 64-68 records above retain
 their then-current 324932-byte / `b917f9cbcc076a0ac2d5e545c404cafcc8cb44df96d0dfe02aaf1e4b54522106` evidence; only this
@@ -3886,8 +3886,8 @@ copied (MIT). Upstream `agent/iteration_budget.py` at pinned commit
 `normalize_budget_warning_ratio` + `IterationBudget` verbatim,
 `allows_another_model_call` deliberately omitted (Hermes model-loop
 specific, documented in module + Appendix 5). Attribution:
-THIRD_PARTY_NOTICES.md Appendix 5; new notices state 374962 bytes,
-sha256 `b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+THIRD_PARTY_NOTICES.md Appendix 5; new notices state 379863 bytes,
+sha256 `94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
 (root == APK asset). WIRED into AgentRosterService (consume after
 gateway ALLOW, refund on executor exception) with explicit bridge
 supply IterationBudget(64); constructor default None = unbounded.
@@ -3907,8 +3907,8 @@ copied):** pairing-link phone wiring only (Kotlin transports +
 SharedProjectsActivity buttons over the existing Jumi-original
 Slice 95/96 `pairing_link.py` / bridge surfaces). No package,
 wheel or native dependency was added; THIRD_PARTY_NOTICES.md
-unchanged at 374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+unchanged at 379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
 (root == APK asset). Base HEAD
 `69b43d8c424080178f41ea95b04bd410ec1f72d0` (Slice 100, CI
 `50125400578` success); main
@@ -3926,8 +3926,8 @@ copied):** remaining host-surface wiring only
 scalars, delegate-chain/budget-reset/secure-custody UI callers)
 over existing Jumi-original Python/Kotlin surfaces. No package,
 wheel or native dependency was added; THIRD_PARTY_NOTICES.md
-unchanged at 374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+unchanged at 379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
 (root == APK asset). Base HEAD
 `d2b576bdae4141f75a87129f7ac4852326805578` (Slice 101, CI
 `50202112456` attempt 2 success); main
@@ -3946,8 +3946,8 @@ login + API key only) with shipped durable custody still refused
 the host supplies its confined writer; learning stays
 `session_time` (no scheduler); pairing stays `plain_handoff`.
 No package, wheel or native dependency was added;
-THIRD_PARTY_NOTICES.md unchanged at 374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+THIRD_PARTY_NOTICES.md unchanged at 379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
 (root == APK asset). Base HEAD
 `7ac05d7e5b69c9ec2d1786865bc47f09e94d21bf` (Slice 102, CI
 `50204805898` attempt 1 success); main
@@ -3963,8 +3963,8 @@ multi-agent (2026-12-30).** Base HEAD
 `feat/jumi-beast-architecture`; main
 `68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
 AAR or native dependency was added, removed or bumped;
-`THIRD_PARTY_NOTICES.md` unchanged (374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`,
+`THIRD_PARTY_NOTICES.md` unchanged (379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`,
 root == APK asset). `com.google.android.material:material:1.12.0` stays
 the already-listed direct dependency; it was audited for
 `MaterialButtonToggleGroup` and rejected for the mode pill (see the
@@ -3984,8 +3984,8 @@ system (2026-12-30).** Base HEAD
 `68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
 AAR or native dependency was added, removed or bumped (stdlib only); the
 SBOM (`docs/SBOM.json`, generated from build files) is unchanged.
-`THIRD_PARTY_NOTICES.md` updated to 374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+`THIRD_PARTY_NOTICES.md` updated to 379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
 (root == APK asset) with Appendix 6 recording four seated harness skills as
 adapted plain-text SKILL.md bundles, fetched 2026-12-30:
 `verification-before-completion` (obra/superpowers, commit
@@ -4017,8 +4017,8 @@ packs (2026-12-30).** Base HEAD
 `68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
 AAR or native dependency was added, removed or bumped (stdlib only); the
 SBOM (`docs/SBOM.json`) is unchanged. `THIRD_PARTY_NOTICES.md` updated to
-374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
 (root == APK asset) with Appendix 7: `SkydivePhone` (`irrfanworldwide-rgb`,
 MIT, commit `b1d008cfe2b9fb5a8c3c19f3a0c177bcf86f44ad`, tile entry + safety
 rules adapted), `skydive-andriod` (`salahtarek404`, Apache-2.0, commit
@@ -4035,3 +4035,31 @@ en-ru-uk.tzf.gz 33,400,935 sha256
 hi-mr-ur.tzf.gz 31,845,599 sha256
 `5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840`; native
 Rust engine NOT seated). Details: `docs/VOICE_ENTRY_AND_TINYASR.md`.
+
+---
+
+**Record — TinyASR native engine seated (Android arm64-v8a + host CI decode)
+(2026-12-30).** Base HEAD
+`2e95347415c4bf7dd7cbf4587d391be7df1d99ff` on
+`feat/jumi-beast-architecture`; main
+`68d56d20962467dc0152f1cf195517dfecd04fec` untouched. NEW third-party
+dependencies (Rust crates, declared in the committed
+`platform/android-voice/rust/jumi-tinyasr/Cargo.lock`):
+`tinyasr` 0.1.0 git pin `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`
+(Apache-2.0 incl. models), `jni` 0.21.1 (MIT/Apache-2.0) and their registry
+transitive crates (`jni-sys`, `jni-sys-macros`, `cesu8`, `combine`,
+`thiserror`/`-impl`, `syn`, `quote`, `proc-macro2`, `unicode-ident` (MIT OR
+Apache-2.0 AND Unicode-3.0), `log`, `cfg-if`, `bytes`, `memchr`, `same-file`,
+`walkdir`, `winapi-util`, `windows-*`; per-crate license table in Appendix
+8). No GPL/AGPL/noncommercial code. SBOM regenerated from `Cargo.lock`:
+`docs/SBOM.json` now has 73 components (cargo 31, pip 29, maven 8,
+gradle-plugin 3, local-file 1, vendored-native 1) - `test_beast_slice129`
+updated to the generated counts. `THIRD_PARTY_NOTICES.md` updated to 379863
+bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
+(root == APK asset) with Appendix 8. Rust toolchain pins: rustup-init 1.29.4
+archive sha256 `dd881cd2…`, Rust 1.89.0, cargo-ndk 4.1.2, NDK 27.0.12077973.
+Silero VAD asset pin: `silero_vad.onnx.gz` 1,936,861 sha256
+`4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13` (Silero VAD
+MIT, downloaded with the pack, never bundled). Details:
+`docs/VOICE_ENTRY_AND_TINYASR.md`.

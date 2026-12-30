@@ -1,6 +1,224 @@
 {
-  "component_count": 42,
+  "component_count": 73,
   "components": [
+    {
+      "ecosystem": "cargo",
+      "name": "bytes",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "bytes==1.12.2",
+      "version": "1.12.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "cesu8",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "cesu8==1.1.0",
+      "version": "1.1.0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "cfg-if",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "cfg-if==1.0.5",
+      "version": "1.0.5"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "combine",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "combine==4.6.10",
+      "version": "4.6.10"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "jni",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "jni==0.21.1",
+      "version": "0.21.1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "jni-sys",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "jni-sys==0.3.1",
+      "version": "0.3.1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "jni-sys",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "jni-sys==0.4.1",
+      "version": "0.4.1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "jni-sys-macros",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "jni-sys-macros==0.4.1",
+      "version": "0.4.1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "log",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "log==0.4.35",
+      "version": "0.4.35"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "memchr",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "memchr==2.8.4",
+      "version": "2.8.4"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "proc-macro2",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "proc-macro2==1.0.113",
+      "version": "1.0.113"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "quote",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "quote==1.0.47",
+      "version": "1.0.47"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "same-file",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "same-file==1.0.6",
+      "version": "1.0.6"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "syn",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "syn==2.0.119",
+      "version": "2.0.119"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "thiserror",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "thiserror==1.0.69",
+      "version": "1.0.69"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "thiserror-impl",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "thiserror-impl==1.0.69",
+      "version": "1.0.69"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "tinyasr",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "tinyasr @ git+https://github.com/dkaraush/tinyasr?rev=c2e03f26442ab2e4b9e14c3919a85eede2f86d84#c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+      "url": "git+https://github.com/dkaraush/tinyasr?rev=c2e03f26442ab2e4b9e14c3919a85eede2f86d84#c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+      "version": "0.1.0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "unicode-ident",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "unicode-ident==1.0.27",
+      "version": "1.0.27"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "walkdir",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "walkdir==2.5.1",
+      "version": "2.5.1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "winapi-util",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "winapi-util==0.1.11",
+      "version": "0.1.11"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows-link",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows-link==0.2.1",
+      "version": "0.2.1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows-sys",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows-sys==0.45.0",
+      "version": "0.45.0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows-sys",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows-sys==0.61.2",
+      "version": "0.61.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows-targets",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows-targets==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_aarch64_gnullvm",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_aarch64_gnullvm==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_aarch64_msvc",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_aarch64_msvc==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_i686_gnu",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_i686_gnu==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_i686_msvc",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_i686_msvc==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_x86_64_gnu",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_x86_64_gnu==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_x86_64_gnullvm",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_x86_64_gnullvm==0.42.2",
+      "version": "0.42.2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "windows_x86_64_msvc",
+      "source": "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
+      "spec": "windows_x86_64_msvc==0.42.2",
+      "version": "0.42.2"
+    },
     {
       "ecosystem": "gradle-plugin",
       "name": "com.android.application",
@@ -314,7 +532,8 @@
   "generated_from": [
     "platform/android-voice/app/build.gradle.kts",
     "platform/android-voice/build.gradle.kts",
-    "platform/android-voice/app/src/main/cpp/third_party"
+    "platform/android-voice/app/src/main/cpp/third_party",
+    "platform/android-voice/rust/jumi-tinyasr/Cargo.lock"
   ],
   "spdx_valid_claimed": false
 }

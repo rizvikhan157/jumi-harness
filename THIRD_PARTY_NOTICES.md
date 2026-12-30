@@ -6713,3 +6713,94 @@ This product includes code adapted from Diva
 The full text is in licenses/Diva-MIT.txt. Files adapted from either project say
 so in a comment at the top.
 ```
+
+## Appendix 8 — TinyASR native engine seated (2026-12-30)
+
+The TinyASR native inference engine is now seated for Android arm64-v8a and
+for the host CI decode smoke. Route chosen: **(a) + (c)** - upstream crate
+`dkaraush/tinyasr` is used directly as a pinned Cargo git dependency
+(`rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"`, Apache-2.0 including the
+model files) and a minimal JNI + C ABI wrapper crate was written in Jumi's own
+code (`platform/android-voice/rust/jumi-tinyasr`, Apache-2.0). Upstream ships
+no Android/JNI binding; its zero-dependency Rust crate builds a staticlib and
+the C API, so the wrapper links the crate directly and exposes only init /
+decode / langs / release / last-error.
+
+Reproducible build commands (CI job `tinyasr-native`):
+
+```
+# host tests + host shared library (used by the decode smoke through ctypes)
+cd platform/android-voice/rust/jumi-tinyasr
+cargo test --release --locked
+cargo build --release --locked
+
+# Android arm64-v8a only (scope is honestly arm64-v8a; no other ABI is built)
+rustup target add aarch64-linux-android --toolchain 1.89.0
+cargo install cargo-ndk --version 4.1.2 --locked
+export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.0.12077973"
+cargo ndk -t arm64-v8a -o /tmp/tinyasr-jni build --release --locked
+# -> /tmp/tinyasr-jni/arm64-v8a/libjumi_tinyasr.so, copied to
+#    app/src/main/jniLibs/arm64-v8a/libjumi_tinyasr.so for the APK jobs
+```
+
+Toolchain pins: rustup-init 1.29.4 archive
+(`https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init`,
+sha256 `dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13`),
+Rust 1.89.0 with target `aarch64-linux-android`, cargo-ndk 4.1.2, Android NDK
+27.0.12077973. The APK jobs fail loudly if the arm64 `.so` artifact is missing
+and verify `lib/arm64-v8a/libjumi_tinyasr.so` inside both produced APKs (path,
+size and SHA-256 logged).
+
+TinyASR model pins (download-on-demand only, never committed, never bundled):
+
+| Asset | Bytes | SHA-256 |
+| --- | --- | --- |
+| `models/bn.tzf.gz` | 35,834,382 | `acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791` |
+| `models/en-ru-uk.tzf.gz` | 33,400,935 | `5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53` |
+| `models/hi-mr-ur.tzf.gz` | 31,845,599 | `5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840` |
+| `models/silero_vad.onnx.gz` (Silero VAD, MIT) | 1,936,861 | `4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13` |
+
+Rust dependencies added by the wrapper (`Cargo.lock` committed, also listed
+in `docs/SBOM.json` under the `cargo` ecosystem):
+
+| Crate | Version | License (per crate metadata) |
+| --- | --- | --- |
+| `tinyasr` (git pinned `c2e03f26…`) | 0.1.0 | Apache-2.0 |
+| `jni` | 0.21.1 | MIT/Apache-2.0 |
+| `jni-sys` | 0.3.1 / 0.4.1 | MIT OR Apache-2.0 |
+| `jni-sys-macros` | 0.4.1 | MIT OR Apache-2.0 |
+| `cesu8` | 1.1.0 | Apache-2.0/MIT |
+| `combine` | 4.6.10 | MIT |
+| `thiserror` / `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 |
+| `syn` | 2.0.119 | MIT OR Apache-2.0 |
+| `quote` | 1.0.47 | MIT OR Apache-2.0 |
+| `proc-macro2` | 1.0.113 | MIT OR Apache-2.0 |
+| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `log` | 0.4.35 | MIT OR Apache-2.0 |
+| `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
+| `bytes` | 1.12.2 | MIT |
+| `memchr` | 2.8.4 | Unlicense OR MIT |
+| `same-file` / `walkdir` / `winapi-util` | 1.0.6 / 2.5.1 / 0.1.11 | Unlicense/MIT |
+| `windows-link` / `windows-sys` / `windows-targets` / `windows_*` | per Cargo.lock | MIT OR Apache-2.0 (Windows-only targets, not compiled for Android) |
+
+License texts: the Apache License 2.0 text (Appendix 6, skill-creator) covers
+`tinyasr`, `jni`, `jni-sys`, `cesu8`, `thiserror`, `syn`, `quote`,
+`proc-macro2`, `unicode-ident`, `log`, `cfg-if` and the `windows-*` crates;
+the MIT terms in Appendix 6 cover the MIT elections (`jni`, `combine`,
+`bytes`, `memchr`, `same-file`, `walkdir`, `winapi-util`, ...). Registry
+crate copyrights are held by their respective authors as declared in each
+crate's registry metadata.
+
+Decode smoke fixtures: the three WAV files in
+`platform/android-voice/rust/jumi-tinyasr/tests/fixtures/` are short
+**TTS-generated** clips (Microsoft Edge neural TTS via edge-tts, converted
+with ffmpeg to 16 kHz mono 16-bit PCM on 2026-12-30), NOT human recordings and
+NOT upstream audio; they exist only for a keyword smoke decode (bn / en / hi)
+of the wrapper library - no WER, accuracy or "better than Whisper" claim is
+made. No `.tzf.gz` pack is committed or bundled in the APK.
+
+Provider labelling rule: `tinyasr` is reported only when the TinyASR engine
+actually decoded. When the pack or the native library is absent, or a decode
+fails, the state is unavailable/error with a named reason and the existing
+`JumiAsr` engine may run only as `jumi_asr_fallback` in logs/tests - it is
+never relabelled as TinyASR. No network or cloud ASR fallback exists.

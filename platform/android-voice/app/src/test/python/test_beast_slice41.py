@@ -47,8 +47,8 @@ ORT_PIN = "13c2f68d48ef6df293a54e16dee0622545dbfdd5"
 # Slice 41 supersedes the slice-40 notices guard with the
 # Chaquopy 16.1.0 repoint state; that guard only.
 # Slice 44 supersedes notices (llama.cpp MIT Appendix 2): new size/hash.
-NOTICES_SHA256 = "b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5"
-NOTICES_BYTES = 374962
+NOTICES_SHA256 = "94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750"
+NOTICES_BYTES = 379863
 OLD_NOTICES_SHA256 = "ef9388d0b2bcee17d6ea4f785b8e81270f645afbea03f01c54e6306d2fdea9f7"
 
 

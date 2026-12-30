@@ -1,0 +1,20 @@
+[package]
+name = "jumi-tinyasr"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Jumir JNI + C ABI wrapper around the pinned tinyasr crate (offline ASR)"
+publish = false
+
+[lib]
+name = "jumi_tinyasr"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
+jni = "=0.21.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

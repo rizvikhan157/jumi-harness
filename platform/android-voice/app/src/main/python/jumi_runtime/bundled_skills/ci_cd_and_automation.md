@@ -48,17 +48,28 @@ manual dispatch. Jobs:
    (excluding the duplicate `tests/test_runtime_s2.py`).
 3. **relay-test - Cloudflare relay worker tests.** Node 24 runs
    `node --test worker.test.mjs` in `tools/cloudflare-relay`.
-4. **build - debug APK.** JDK 17, Gradle 8.7, Android SDK packages
+4. **tinyasr-native - TinyASR native engine (arm64-v8a + host decode).**
+   Rust 1.89.0 from the pinned rustup-init archive (SHA-256 verified), target
+   `aarch64-linux-android`, pinned cargo-ndk 4.1.2, NDK 27.0.12077973. Runs
+   `cargo test --release --locked` and the host library, cross-builds
+   `libjumi_tinyasr.so` for arm64-v8a, downloads the bn/en/hi packs and the
+   Silero VAD to `RUNNER_TEMP` only (size + SHA-256 checked, never
+   committed), runs the keyword decode smoke on the committed TTS WAV
+   fixtures, and uploads the arm64 `.so` artifact.
+5. **build - debug APK.** JDK 17, Gradle 8.7, Android SDK packages
    `platforms;android-34`, `build-tools;34.0.0`, `cmake;3.22.1`,
-   `ndk;27.0.12077973`; `scripts/fetch_deps.sh` downloads and verifies the
-   model inputs; `./gradlew :app:assembleDebug`; the APK SHA-256 is printed
-   and the APK uploaded as an artifact.
-5. **lite - lite debug APK (arm64, no English ASR).** Same toolchain, drops
-   the large English ASR model, builds with `-PjumiLite=true`, prints the
-   SHA-256 and uploads the artifact.
+   `ndk;27.0.12077973`; downloads the TinyASR arm64 artifact into
+   `app/src/main/jniLibs/`; `scripts/fetch_deps.sh` downloads and verifies
+   the model inputs; `./gradlew :app:assembleDebug`; verifies
+   `lib/arm64-v8a/libjumi_tinyasr.so` is inside the APK and prints its size +
+   SHA-256; the APK is uploaded as an artifact.
+6. **lite - lite debug APK (arm64, no English ASR).** Same toolchain, drops
+   the large English ASR model, builds with `-PjumiLite=true`, verifies the
+   TinyASR `.so` is inside the APK, prints the SHA-256 and uploads the
+   artifact.
 
-Both APK jobs need the `test` and `python-test` jobs, so a broken seat or
-Python test blocks every APK.
+Both APK jobs need the `test`, `python-test` and `tinyasr-native` jobs, so a
+broken seat, Python test or missing native `.so` blocks every APK.
 
 ## Pinned actions
 
@@ -73,6 +84,7 @@ Use only the action versions already proven in this workflow:
 | `gradle/actions/setup-gradle` | `@v4` (Gradle 8.7) |
 | `android-actions/setup-android` | `@v3` |
 | `actions/upload-artifact` | `@v4` |
+| `actions/download-artifact` | `@v4` |
 
 Never add `@latest`, `@main`, an unpinned action, or a newer major that is
 not yet proven in this repository. A new action needs its own review first.

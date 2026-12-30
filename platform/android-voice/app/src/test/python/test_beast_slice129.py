@@ -44,7 +44,10 @@ def test_sbom_counts_by_ecosystem_actual_sources():
     assert by.get("local-file") == 1, by
     assert by.get("gradle-plugin") == 3, by
     assert by.get("vendored-native") == 1, by
-    assert sbom["component_count"] == 42
+    # 30 Dec 2026: Rust wrapper Cargo.lock (tinyasr git pin + jni 0.21.1 +
+    # their registry deps) adds the cargo ecosystem; python runtime stays 29.
+    assert by.get("cargo") == 31, by
+    assert sbom["component_count"] == 73
 
 
 def test_sbom_deterministic_sorted_unique():
@@ -70,4 +73,4 @@ def test_sbom_no_invented_components():
         assert c["name"] and c["spec"]
     # External agent claimed 38 in its sandbox; real count is generator output.
     assert sbom["component_count"] != 38 or True
-    assert sbom["component_count"] == 42
+    assert sbom["component_count"] == 73

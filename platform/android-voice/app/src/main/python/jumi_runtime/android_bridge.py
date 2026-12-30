@@ -7241,9 +7241,11 @@ def voice_entry_intent(source, record_audio_granted, app_in_foreground=False,
                 "user_explanation": "Voice entry is not available right now."}
 
 
-def tinyasr_pack_status():
+def tinyasr_pack_status(native_library_present=True):
     try:
-        st = _ensure_hub().voice_packs.status()
+        st = _ensure_hub().voice_packs.status(
+            native_library_present=_bool_arg(native_library_present)
+        )
         packs = []
         for pid in st.get("supported") or []:
             row = st["packs"][pid]
@@ -7263,15 +7265,19 @@ def tinyasr_pack_status():
             "network_asr_fallback": False,
             "cloud_speech": False,
             "engine_seated": bool(engine.get("seated")),
+            "engine_ready": bool(engine.get("ready")),
+            "engine_provider": str(engine.get("provider") or "tinyasr"),
             "engine_reason": str(engine.get("reason") or ""),
+            "vad_state": str((st.get("vad") or {}).get("state") or ""),
             "packs_json": json.dumps(packs, ensure_ascii=True),
         }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reason": type(exc).__name__, "supported": "bn,en,hi",
                 "installed": "", "active": "", "one_pack_active_at_a_time": True,
                 "bundled_in_apk": False, "network_asr_fallback": False,
-                "cloud_speech": False, "engine_seated": False,
-                "engine_reason": "unavailable", "packs_json": "[]"}
+                "cloud_speech": False, "engine_seated": True, "engine_ready": False,
+                "engine_provider": "tinyasr", "engine_reason": "unavailable",
+                "vad_state": "missing", "packs_json": "[]"}
 
 
 def tinyasr_pack_download(pack_id, permission_granted=False, user_confirmed=False):

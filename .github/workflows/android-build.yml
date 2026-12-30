@@ -248,6 +248,21 @@ jobs:
             -include-runtime -d /tmp/voice_entry_seat.jar 2>&1 | tee /tmp/voice_entry.log
           java -jar /tmp/voice_entry_seat.jar 2>&1 | tee -a /tmp/voice_entry.log
 
+      # TinyASR seat (30 Dec 2026): pure-JVM checks of the Kotlin engine state
+      # machine (ready / unavailable / error / release + provider labelling)
+      # plus source contracts pinning the JNI bridge, the Kotlin engine, the
+      # session + entry wiring, the Rust wrapper crate (pinned tinyasr commit
+      # and jni 0.21.1), the TTS fixture hashes and the CI native/decode steps.
+      # No device/Pixel claim.
+      - name: TinyASR seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/tinyasr/TinyAsrState.kt \
+            app/src/test/java/dev/jumi/voice/TinyAsrSeatTest.kt \
+            -include-runtime -d /tmp/tinyasr_seat.jar 2>&1 | tee /tmp/tinyasr_seat.log
+          java -jar /tmp/tinyasr_seat.jar 2>&1 | tee -a /tmp/tinyasr_seat.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness
@@ -460,12 +475,150 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # ---------------------------------------------------------------------------
+  # TINYASR NATIVE ENGINE (30 Dec 2026)
+  #
+  # Seats the real TinyASR native engine: Rust 1.89.0 toolchain installed from
+  # the pinned rustup-init archive URL (SHA-256 verified below), pinned
+  # cargo-ndk 4.1.2, NDK 27.0.12077973 (same NDK as the APK jobs). The wrapper
+  # crate at platform/android-voice/rust/jumi-tinyasr pins tinyasr at commit
+  # c2e03f26442ab2e4b9e14c3919a85eede2f86d84 and jni 0.21.1 (Cargo.lock
+  # committed). Scope is honestly arm64-v8a only.
+  #
+  # The three verified packs + Silero VAD are downloaded to RUNNER_TEMP ONLY
+  # (size + SHA-256 checked, never committed, never bundled in the APK), then
+  # the host shared library decodes the committed TTS WAV fixtures for bn/en/hi
+  # (keyword smoke decode only - no WER claim). The arm64 .so is uploaded as an
+  # artifact for the debug + lite APK jobs; a missing .so fails this job.
+  # ---------------------------------------------------------------------------
+  tinyasr-native:
+    name: TinyASR native engine (arm64-v8a + host decode)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust 1.89.0 (pinned rustup-init archive + sha256)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/rustup-init" \
+            https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+          echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain 1.89.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/cargo" --version
+
+      - name: Add Android arm64 target + pinned cargo-ndk
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android --toolchain 1.89.0
+          cargo install cargo-ndk --version 4.1.2 --locked
+          cargo ndk --version
+
+      - name: Host cargo test + host shared library
+        working-directory: platform/android-voice/rust/jumi-tinyasr
+        run: |
+          set -euo pipefail
+          cargo test --release --locked 2>&1 | tee /tmp/tinyasr-cargo-test.log
+          cargo build --release --locked 2>&1 | tee /tmp/tinyasr-host-build.log
+          ls -la target/release/libjumi_tinyasr.so
+
+      - name: Set up Android SDK (pinned action) for NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
+
+      - name: Install pinned NDK
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;27.0.12077973" 2>&1 | tee /tmp/tinyasr-ndk.log
+
+      - name: Build libjumi_tinyasr.so for arm64-v8a
+        working-directory: platform/android-voice/rust/jumi-tinyasr
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.0.12077973"
+          test -d "$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -o /tmp/tinyasr-jni build --release --locked 2>&1 | tee /tmp/tinyasr-android-build.log
+          test -f /tmp/tinyasr-jni/arm64-v8a/libjumi_tinyasr.so
+          mkdir -p /tmp/tinyasr-artifact/arm64-v8a
+          cp /tmp/tinyasr-jni/arm64-v8a/libjumi_tinyasr.so /tmp/tinyasr-artifact/arm64-v8a/libjumi_tinyasr.so
+          ls -la /tmp/tinyasr-artifact/arm64-v8a/libjumi_tinyasr.so
+          sha256sum /tmp/tinyasr-artifact/arm64-v8a/libjumi_tinyasr.so | tee /tmp/tinyasr-android-so-sha.log
+
+      - name: Download + verify the 3 packs (RUNNER_TEMP only, never committed)
+        run: |
+          set -euo pipefail
+          PACK_DIR="$RUNNER_TEMP/tinyasr-packs"
+          mkdir -p "$PACK_DIR"
+          BASE="https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models"
+          curl -fsSL --retry 3 -o "$PACK_DIR/bn.tzf.gz" "$BASE/bn.tzf.gz"
+          curl -fsSL --retry 3 -o "$PACK_DIR/en-ru-uk.tzf.gz" "$BASE/en-ru-uk.tzf.gz"
+          curl -fsSL --retry 3 -o "$PACK_DIR/hi-mr-ur.tzf.gz" "$BASE/hi-mr-ur.tzf.gz"
+          curl -fsSL --retry 3 -o "$PACK_DIR/silero_vad.onnx.gz" "$BASE/silero_vad.onnx.gz"
+          echo "acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791  $PACK_DIR/bn.tzf.gz" | sha256sum -c -
+          echo "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53  $PACK_DIR/en-ru-uk.tzf.gz" | sha256sum -c -
+          echo "5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840  $PACK_DIR/hi-mr-ur.tzf.gz" | sha256sum -c -
+          echo "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13  $PACK_DIR/silero_vad.onnx.gz" | sha256sum -c -
+          echo "PACK_DIR=$PACK_DIR" >> "$GITHUB_ENV"
+
+      - name: Host decode smoke (bn / en / hi TTS fixtures, keyword only)
+        env:
+          PACK_DIR: ${{ runner.temp }}/tinyasr-packs
+        run: |
+          set -euo pipefail
+          cd platform/android-voice/rust/jumi-tinyasr
+          LIB="target/release/libjumi_tinyasr.so"
+          python3 scripts/decode_fixture.py --lib "$LIB" \
+            --asr "$PACK_DIR/bn.tzf.gz" --vad "$PACK_DIR/silero_vad.onnx.gz" --lang bn \
+            --audio tests/fixtures/tts_bn_meeting_2026-12-30.wav --expect "মিটিং|সকালে" \
+            2>&1 | tee /tmp/tinyasr-decode-bn.log
+          python3 scripts/decode_fixture.py --lib "$LIB" \
+            --asr "$PACK_DIR/en-ru-uk.tzf.gz" --vad "$PACK_DIR/silero_vad.onnx.gz" --lang en \
+            --audio tests/fixtures/tts_en_meeting_2026-12-30.wav --expect "meeting|tomorrow" \
+            2>&1 | tee /tmp/tinyasr-decode-en.log
+          python3 scripts/decode_fixture.py --lib "$LIB" \
+            --asr "$PACK_DIR/hi-mr-ur.tzf.gz" --vad "$PACK_DIR/silero_vad.onnx.gz" --lang hi \
+            --audio tests/fixtures/tts_hi_meeting_2026-12-30.wav --expect "सुबह|meeting" \
+            2>&1 | tee /tmp/tinyasr-decode-hi.log
+
+      - name: Upload TinyASR arm64 engine for the APK jobs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumi-tinyasr-native
+          # Only the .so goes to jniLibs (no stray files in the APK lib dir);
+          # its SHA-256 is printed above and stored in the logs artifact.
+          path: /tmp/tinyasr-artifact/arm64-v8a/libjumi_tinyasr.so
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload TinyASR native logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyasr-native-logs
+          path: /tmp/tinyasr-*.log
+          if-no-files-found: warn
+          retention-days: 7
+
   build:
     name: Assemble debug APK
     runs-on: ubuntu-latest
-    needs: [test, python-test]
+    needs: [test, python-test, tinyasr-native]
     steps:
       - uses: actions/checkout@v4
+
+      # The seated TinyASR engine: libjumi_tinyasr.so (arm64-v8a only) built by
+      # the tinyasr-native job. Missing artifact = this job fails (no silent
+      # APK without the engine).
+      - name: Download TinyASR arm64 engine
+        uses: actions/download-artifact@v4
+        with:
+          name: jumi-tinyasr-native
+          path: platform/android-voice/app/src/main/jniLibs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -517,6 +670,19 @@ jobs:
           set -euo pipefail
           ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
 
+      # The APK must actually carry the TinyASR engine: fail loudly if the
+      # arm64 .so is missing, and print its size + SHA-256 for the report.
+      - name: Verify APK packs the TinyASR engine
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          test -n "$APK"
+          ENTRY=$(unzip -l "$APK" | awk '/lib\/arm64-v8a\/libjumi_tinyasr\.so/ {print $1; exit}')
+          test -n "$ENTRY"
+          echo "APK TinyASR entry bytes=$ENTRY"
+          unzip -p "$APK" lib/arm64-v8a/libjumi_tinyasr.so | sha256sum | tee /tmp/apk-tinyasr.sha256
+          ls -l app/src/main/jniLibs/arm64-v8a/libjumi_tinyasr.so
+
       # The build job failed in runs 44886933586 / 44887732626 / 44888061536 /
       # 44888456060 while the test job passed. In 44888456060 both fetch.log and
       # gradle.log came back EMPTY, which proves the failure happened before the
@@ -566,9 +732,15 @@ jobs:
   lite:
     name: Assemble lite APK (arm64, no English ASR)
     runs-on: ubuntu-latest
-    needs: [test, python-test]
+    needs: [test, python-test, tinyasr-native]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download TinyASR arm64 engine
+        uses: actions/download-artifact@v4
+        with:
+          name: jumi-tinyasr-native
+          path: platform/android-voice/app/src/main/jniLibs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -621,6 +793,16 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew :app:assembleDebug -PjumiLite=true --no-daemon --stacktrace 2>&1 | tee /tmp/lite-gradle.log
+
+      - name: Verify lite APK packs the TinyASR engine
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          test -n "$APK"
+          ENTRY=$(unzip -l "$APK" | awk '/lib\/arm64-v8a\/libjumi_tinyasr\.so/ {print $1; exit}')
+          test -n "$ENTRY"
+          echo "lite APK TinyASR entry bytes=$ENTRY"
+          unzip -p "$APK" lib/arm64-v8a/libjumi_tinyasr.so | sha256sum | tee /tmp/lite-apk-tinyasr.sha256
 
       # Lite-job logs (Gemini audit fix): this job previously tee'd
       # nothing and uploaded nothing, so a lite-only failure left no

@@ -48,8 +48,8 @@ from jumi_runtime.specialist_executor import (  # noqa: E402
 from jumi_runtime.tool_registry import build_typed_registry  # noqa: E402
 from jumi_runtime.tools import ConfinedPhotoReader, validate_tool_args  # noqa: E402
 
-NOTICES_SHA256 = "b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5"
-NOTICES_BYTES = 374962
+NOTICES_SHA256 = "94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750"
+NOTICES_BYTES = 379863
 
 JPEG_HEAD = bytes([0xFF, 0xD8, 0xFF, 0xE0])
 PNG_HEAD = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])

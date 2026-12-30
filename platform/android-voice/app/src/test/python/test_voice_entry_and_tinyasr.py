@@ -62,8 +62,10 @@ from jumi_runtime.providers import ScriptedProvider  # noqa: E402
 from jumi_runtime.tinyasr_packs import (  # noqa: E402
     PACKS,
     SUPPORTED_PACK_IDS,
+    VAD_ASSET,
     PackSpec,
     TinyAsrPackStore,
+    VadSpec,
     engine_status,
     require_engine,
     resolve_pack,
@@ -86,17 +88,26 @@ def _android() -> Path:
 
 @contextlib.contextmanager
 def _small_pack(pack_id: str, payload: bytes, file_name: str | None = None):
-    """Temporarily register a tiny verified pack for offline store tests."""
+    """Temporarily register a tiny verified pack AND a tiny VAD asset.
+
+    Both use the same payload so one fake fetch serves the pack download and
+    the shared Silero VAD download; nothing touches the network.
+    """
+    digest = hashlib.sha256(payload).hexdigest()
     spec = PackSpec(
         lang=pack_id,
         file=file_name or (pack_id + ".tzf.gz"),
         size_bytes=len(payload),
-        sha256=hashlib.sha256(payload).hexdigest(),
+        sha256=digest,
         label=pack_id.upper(),
         pack_languages=(pack_id,),
     )
     old = PACKS.get(pack_id)
+    old_vad = tinyasr_packs.VAD_ASSET
     PACKS[pack_id] = spec
+    tinyasr_packs.VAD_ASSET = VadSpec(
+        file="silero_vad.onnx.gz", size_bytes=len(payload), sha256=digest
+    )
     try:
         yield spec
     finally:
@@ -104,6 +115,7 @@ def _small_pack(pack_id: str, payload: bytes, file_name: str | None = None):
             PACKS.pop(pack_id, None)
         else:
             PACKS[pack_id] = old
+        tinyasr_packs.VAD_ASSET = old_vad
 
 
 # ---------------------------------------------------------------------------
@@ -142,12 +154,39 @@ class TestTinyAsrPackRegistry(unittest.TestCase):
         for other in ("ru", "uk", "mr", "ur", "fr", "ar", "", None, "bnn"):
             self.assertIsNone(resolve_pack(other), other)
 
-    def test_engine_seam_is_honestly_unseated(self) -> None:
-        self.assertFalse(tinyasr_packs.TINYASR_ENGINE_SEATED)
-        self.assertFalse(engine_status()["seated"])
-        res = require_engine()
-        self.assertFalse(res["ok"])
-        self.assertEqual(res["reason"], "tinyasr_engine_unavailable")
+    def test_engine_is_seated_and_ready_only_with_library_and_pack(self) -> None:
+        self.assertTrue(tinyasr_packs.TINYASR_ENGINE_SEATED)
+        self.assertEqual(tinyasr_packs.TINYASR_WRAPPER_API, 1001)
+        self.assertEqual(tinyasr_packs.TINYASR_COMMIT,
+                         "c2e03f26442ab2e4b9e14c3919a85eede2f86d84")
+        self.assertEqual(VAD_ASSET.file, "silero_vad.onnx.gz")
+        self.assertEqual(VAD_ASSET.size_bytes, 1_936_861)
+        self.assertEqual(
+            VAD_ASSET.sha256,
+            "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+        )
+        # No pack installed yet -> seated but not ready, honest reason.
+        idle = engine_status()
+        self.assertTrue(idle["seated"])
+        self.assertFalse(idle["ready"])
+        self.assertEqual(idle["reason"], "tinyasr_pack_missing")
+        self.assertEqual(idle["provider"], "tinyasr")
+        # Missing native library -> not ready even with a pack.
+        no_lib = engine_status(pack_ready=True, native_library_present=False)
+        self.assertFalse(no_lib["ready"])
+        self.assertEqual(no_lib["reason"], "tinyasr_native_library_missing")
+        # Pack + library -> ready (not tinyasr_engine_unavailable).
+        ready = engine_status(pack_ready=True, native_library_present=True)
+        self.assertTrue(ready["ready"])
+        self.assertEqual(ready["reason"], "ok")
+        self.assertEqual(ready["provider"], "tinyasr")
+        self.assertTrue(require_engine(pack_ready=True, native_library_present=True)["ok"])
+        self.assertFalse(require_engine(pack_ready=False)["ok"])
+        self.assertEqual(require_engine(pack_ready=False)["reason"], "tinyasr_pack_missing")
+        self.assertEqual(
+            require_engine(pack_ready=True, native_library_present=False)["reason"],
+            "tinyasr_native_library_missing",
+        )
 
 
 class TestTinyAsrPackStore(unittest.TestCase):
@@ -192,40 +231,51 @@ class TestTinyAsrPackStore(unittest.TestCase):
         self.assertEqual(store.load("ru")["reason"], "language_pack_not_allowed")
 
     def test_verified_download_installs_and_loads_one_pack_at_a_time(self) -> None:
-        bn_payload = b"BN-VERIFIED-PACK-DATA"
-        en_payload = b"EN-VERIFIED-PACK-DATA"
-        with _small_pack("bn", bn_payload), _small_pack("en", en_payload):
+        payload = b"VERIFIED-PACK-AND-VAD-DATA"
+        with _small_pack("bn", payload), _small_pack("en", payload):
             store = TinyAsrPackStore(self.root)
             fetched: list[str] = []
 
             def fake_fetch(url: str, cap: int) -> bytes:
                 fetched.append(url)
-                return bn_payload if "bn.tzf.gz" in url else en_payload
+                return payload
 
             res = store.download("bn", permission_granted=True, user_confirmed=True,
                                  fetch=fake_fetch)
             self.assertTrue(res["ok"], res)
-            self.assertEqual(res["sha256"], hashlib.sha256(bn_payload).hexdigest())
+            self.assertEqual(res["sha256"], hashlib.sha256(payload).hexdigest())
             self.assertEqual(store.state("bn"), "verified")
-            self.assertEqual(len(fetched), 1)
+            # pack + shared Silero VAD were both fetched and verified
+            self.assertEqual(len(fetched), 2)
+            self.assertTrue(any("bn.tzf.gz" in u for u in fetched))
+            self.assertTrue(any("silero_vad.onnx.gz" in u for u in fetched))
+            self.assertEqual(store.vad_state(), "verified")
             loaded = store.load("bn")
             self.assertTrue(loaded["ok"])
             self.assertEqual(store.active, "bn")
+            self.assertTrue(loaded["vad_path"].endswith("silero_vad.onnx.gz"))
             # second download of the same verified pack is reused, not refetched
             again = store.download("bn", permission_granted=True, user_confirmed=True,
                                    fetch=fake_fetch)
             self.assertEqual(again["reason"], "already_installed")
-            self.assertEqual(len(fetched), 1)
+            self.assertEqual(len(fetched), 2)
 
             res_en = store.download("en", permission_granted=True, user_confirmed=True,
                                     fetch=fake_fetch)
             self.assertTrue(res_en["ok"], res_en)
+            # VAD is shared and already verified: only the en pack is fetched
+            self.assertEqual(len(fetched), 3)
             loaded_en = store.load("en")
             self.assertTrue(loaded_en["ok"])
             self.assertTrue(loaded_en["only_one_active"])
             self.assertEqual(store.active, "en")
-            self.assertEqual(store.status()["installed"], ["bn", "en"])
-            self.assertEqual(store.status()["active"], "en")
+            status = store.status()
+            self.assertEqual(status["installed"], ["bn", "en"])
+            self.assertEqual(status["active"], "en")
+            self.assertEqual(status["vad"]["state"], "verified")
+            self.assertTrue(status["engine"]["seated"])
+            self.assertTrue(status["engine"]["ready"])
+            self.assertEqual(status["engine"]["reason"], "ok")
 
     def test_corrupt_and_truncated_download_keeps_nothing(self) -> None:
         payload = b"REAL-PACK-BYTES-123"
@@ -276,6 +326,10 @@ class TestTinyAsrPackStore(unittest.TestCase):
         self.assertFalse(status["cloud_speech"])
         self.assertTrue(status["one_pack_active_at_a_time"])
         self.assertEqual(status["installed"], [])
+        self.assertEqual(status["vad"]["state"], "missing")
+        self.assertTrue(status["engine"]["seated"])
+        self.assertFalse(status["engine"]["ready"])
+        self.assertEqual(status["engine"]["reason"], "tinyasr_pack_missing")
         self.assertEqual([p["size_bytes"] for p in
                           (status["packs"][k] for k in SUPPORTED_PACK_IDS)],
                          [35_834_382, 33_400_935, 31_845_599])
@@ -577,8 +631,12 @@ class TestSafetyGate(unittest.TestCase):
 
 @contextlib.contextmanager
 def _verified_store(tmp: Path, pack_id: str):
-    """A store with one tiny verified pack, patched for the whole block."""
-    payload = ("PACK-" + pack_id).encode()
+    """A store with one tiny verified pack, patched for the whole block.
+
+    The tiny payload is identical for every language so nested `_small_pack`
+    patches keep one shared VAD spec (same size + SHA-256).
+    """
+    payload = b"PACK-AND-VAD-FIXTURE"
     with _small_pack(pack_id, payload):
         store = TinyAsrPackStore(tmp / "packs")
         res = store.download(pack_id, permission_granted=True, user_confirmed=True,
@@ -752,8 +810,11 @@ class TestVoiceTranscriptRouting(unittest.TestCase):
                 self.assertTrue(status["ok"])
                 self.assertEqual(status["supported"], "bn,en,hi")
                 self.assertEqual(status["installed"], "")
-                self.assertFalse(status["engine_seated"])
-                self.assertEqual(status["engine_reason"], "tinyasr_engine_unavailable")
+                self.assertTrue(status["engine_seated"])
+                self.assertFalse(status["engine_ready"])
+                self.assertEqual(status["engine_provider"], "tinyasr")
+                self.assertEqual(status["engine_reason"], "tinyasr_pack_missing")
+                self.assertEqual(status["vad_state"], "missing")
                 self.assertFalse(status["network_asr_fallback"])
                 self.assertFalse(status["cloud_speech"])
                 packs = json.loads(status["packs_json"])
@@ -786,7 +847,15 @@ class TestVoiceTranscriptRouting(unittest.TestCase):
                     denied = bridge.voice_entry_intent("tile", False, asr_pack_id="bn")
                     self.assertFalse(denied["allowed"])
                     self.assertEqual(denied["reason"], "record_audio_permission_missing")
-                    self.assertEqual(bridge.tinyasr_pack_status()["installed"], "bn")
+                    ready_status = bridge.tinyasr_pack_status()
+                    self.assertEqual(ready_status["installed"], "bn")
+                    self.assertTrue(ready_status["engine_ready"])
+                    self.assertEqual(ready_status["engine_reason"], "ok")
+                    self.assertEqual(ready_status["vad_state"], "verified")
+                    no_lib = bridge.tinyasr_pack_status(False)
+                    self.assertFalse(no_lib["engine_ready"])
+                    self.assertEqual(no_lib["engine_reason"],
+                                     "tinyasr_native_library_missing")
                     verified = bridge.tinyasr_pack_verify("bn")
                     self.assertTrue(verified["ok"])
             finally:

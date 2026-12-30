@@ -15,6 +15,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import dev.jumi.voice.tinyasr.TinyAsrEngine
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -246,7 +247,25 @@ class JumiVoiceEntryActivity : AppCompatActivity() {
 
     private fun transcribe(samples: FloatArray): String? {
         val preferred = prefs.responseLanguage
-        if (asr.load(preferred)) return asr.transcribe(samples)
+        // Seated TinyASR engine first (verified pack required); JumiAsr below
+        // is only a clearly-labelled local fallback, never relabelled.
+        if (TinyAsrEngine.resolvePackId(preferred) != null) {
+            val tiny = TinyAsrEngine.shared(appContext)
+            val tinyText = tiny.transcribe(samples, preferred)
+            if (!tinyText.isNullOrBlank()) {
+                JumiTranscriptLog.record("asr", "provider=tinyasr pack=${tiny.state.packId}")
+                return tinyText
+            }
+            JumiTranscriptLog.record(
+                "asr",
+                "provider=tinyasr_unavailable reason=" +
+                    tiny.state.reason.ifBlank { "tinyasr_pack_missing" },
+            )
+        }
+        if (asr.load(preferred)) {
+            JumiTranscriptLog.record("asr", "provider=jumi_asr_fallback reason=tinyasr_unavailable")
+            return asr.transcribe(samples)
+        }
         val fallback = JumiAsr.SUPPORTED.firstOrNull { it != preferred && asr.load(it) }
         if (fallback == null) {
             JumiTranscriptLog.error("asr_no_model")
@@ -358,6 +377,10 @@ class JumiVoiceEntryActivity : AppCompatActivity() {
         }
         record = null
         asr.release()
+        try {
+            TinyAsrEngine.shared(appContext).release()
+        } catch (_: Throwable) {
+        }
         if (prefs.alwaysReadyEnabled && !prefs.microphonePaused) {
             JumiMicForegroundService.rearm(appContext)
         }

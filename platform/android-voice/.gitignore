@@ -8,3 +8,8 @@ local.properties
 app/src/main/assets/asr/
 app/src/main/assets/kws/
 !app/src/main/assets/kws/keywords.txt
+# Rust wrapper build output + the CI-downloaded TinyASR arm64 engine: the .so
+# is built in CI (tinyasr-native job) and copied into jniLibs there, never
+# committed. The crate source, Cargo.lock and fixtures are tracked.
+rust/jumi-tinyasr/target/
+app/src/main/jniLibs/

@@ -1,30 +1,36 @@
-"""TinyASR offline ASR packs: download-on-demand, verified, one at a time.
+"""TinyASR offline ASR packs + engine status: download-on-demand, verified.
 
-Model source: `dkaraush/tinyasr` at commit
+Source: `dkaraush/tinyasr` at commit
 `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (Apache-2.0, including the model
-files in `models/`). Only the three locked packs are registered here:
+files in `models/`). Only the three locked language packs are registered:
 
   * bn -> models/bn.tzf.gz          (Bengali,  35,834,382 bytes)
   * en -> models/en-ru-uk.tzf.gz    (English,  33,400,935 bytes)
   * hi -> models/hi-mr-ur.tzf.gz    (Hindi,    31,845,599 bytes)
 
+Decoding also needs the Silero VAD ONNX model the TinyASR recognizer loads
+(`models/silero_vad.onnx.gz`, 1,936,861 bytes) - it is downloaded with the
+first pack, size + SHA-256 verified the same way, and stored beside the packs.
+
+The TinyASR native engine is seated: `rust/jumi-tinyasr` builds the arm64
+`libjumi_tinyasr.so` (JNI + C ABI wrapper over the pinned crate) and the
+Kotlin `TinyAsrEngine` decodes PCM through it. This module owns the pack
+lifecycle and the honest engine status; it never decodes audio itself.
+
 Honest bounds:
 
-  * The packs are NOT bundled in the APK and are not committed here. They are
-    downloaded on demand only after explicit permission + confirmation, with
-    the exact size and SHA-256 verified before the file is accepted. A
-    missing, unverified or corrupt pack fails closed with a clear
-    unavailable state; a rejected download keeps nothing (no partial file).
+  * Packs and VAD are NOT bundled in the APK and are not committed here. They
+    are downloaded on demand only after explicit permission + confirmation,
+    with the exact size and SHA-256 verified before a file is accepted. A
+    missing, unverified or corrupt pack fails closed with a clear unavailable
+    state; a rejected download keeps nothing (no partial file).
   * Only bn / en / hi selection is allowed. Another language inside a
     multi-language pack (ru, uk, mr, ur, ...) is refused as
     ``language_not_supported`` - the language scope is locked.
   * One pack is active at a time; loading another replaces it.
   * There is NO network ASR fallback and no cloud speech service anywhere in
-    this module or its callers.
-  * The TinyASR native inference core is Rust and is not built in this repo's
-    CI, so the engine seam fails closed with ``tinyasr_engine_unavailable``.
-    Jumi's shipped on-device engine (JumiAsr / sherpa-onnx for the bundled
-    bn assets) is unchanged; this module owns the pack lifecycle only.
+    this module or its callers. The existing JumiAsr engine may run only as a
+    clearly-labelled local fallback when the TinyASR pack/library is absent.
 """
 
 from __future__ import annotations
@@ -45,6 +51,10 @@ TINYASR_LICENSE = "Apache-2.0"
 MAX_PACK_BYTES = 64 * 1024 * 1024
 _READ_CHUNK = 64 * 1024
 
+#: Jumi wrapper ABI version (tinyasr API version * 100 + wrapper version).
+TINYASR_WRAPPER_API = 1001
+TINYASR_PROVIDER = "tinyasr"
+
 
 @dataclass(frozen=True)
 class PackSpec:
@@ -54,6 +64,22 @@ class PackSpec:
     sha256: str
     label: str
     pack_languages: tuple[str, ...]
+
+    @property
+    def url(self) -> str:
+        return (
+            "https://raw.githubusercontent.com/dkaraush/tinyasr/"
+            + TINYASR_COMMIT
+            + "/models/"
+            + self.file
+        )
+
+
+@dataclass(frozen=True)
+class VadSpec:
+    file: str
+    size_bytes: int
+    sha256: str
 
     @property
     def url(self) -> str:
@@ -92,12 +118,21 @@ PACKS: dict[str, PackSpec] = {
     ),
 }
 
+VAD_ASSET = VadSpec(
+    file="silero_vad.onnx.gz",
+    size_bytes=1_936_861,
+    sha256="4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+)
+
 #: Locked language scope - only these three pack ids can ever be selected.
 SUPPORTED_PACK_IDS: tuple[str, ...] = ("bn", "en", "hi")
 
-#: The TinyASR Rust inference core is not built in this repo's CI.
-TINYASR_ENGINE_SEATED = False
+#: The native TinyASR engine wrapper is seated in rust/jumi-tinyasr.
+TINYASR_ENGINE_SEATED = True
+
 _REASON_ENGINE = "tinyasr_engine_unavailable"
+_REASON_LIBRARY = "tinyasr_native_library_missing"
+_REASON_PACK = "tinyasr_pack_missing"
 
 
 def resolve_pack(language: Any) -> str | None:
@@ -118,24 +153,60 @@ def resolve_pack(language: Any) -> str | None:
     return None
 
 
-def engine_status() -> dict[str, Any]:
-    """Honest status of the TinyASR inference seam."""
+def engine_status(
+    *,
+    pack_ready: bool = False,
+    native_library_present: bool = True,
+) -> dict[str, Any]:
+    """Honest TinyASR engine status.
+
+    ``ready`` is True only when the wrapper is seated, the native library is
+    present in the build and a verified pack (+ VAD) is installed. Otherwise
+    the reason names what is missing; the engine is never reported ready
+    without both.
+    """
+    if not native_library_present:
+        return {
+            "seated": True,
+            "ready": False,
+            "reason": _REASON_LIBRARY,
+            "provider": TINYASR_PROVIDER,
+            "wrapper_api": TINYASR_WRAPPER_API,
+            "note": "libjumi_tinyasr.so is absent from this build; the existing "
+                    "JumiAsr engine may run only as a labelled fallback.",
+        }
+    if not pack_ready:
+        return {
+            "seated": True,
+            "ready": False,
+            "reason": _REASON_PACK,
+            "provider": TINYASR_PROVIDER,
+            "wrapper_api": TINYASR_WRAPPER_API,
+            "note": "No verified TinyASR pack is installed; download a bn/en/hi "
+                    "pack first.",
+        }
     return {
-        "seated": False,
-        "reason": _REASON_ENGINE,
-        "note": (
-            "Pack registry, permission-gated download, size+SHA-256 verification "
-            "and one-pack loader are seated. The TinyASR native engine (Rust) is "
-            "not built in this repo; JumiAsr remains the on-device engine."
-        ),
+        "seated": True,
+        "ready": True,
+        "reason": "ok",
+        "provider": TINYASR_PROVIDER,
+        "wrapper_api": TINYASR_WRAPPER_API,
+        "note": "TinyASR wrapper + verified pack present; decode runs on-device.",
     }
 
 
-def require_engine() -> dict[str, Any]:
-    """Fail-closed engine seam: inference cannot run until the core is seated."""
-    if TINYASR_ENGINE_SEATED:
-        return {"ok": True, "reason": "ok"}
-    return {"ok": False, "reason": _REASON_ENGINE, "seeded_modules": []}
+def require_engine(
+    *,
+    pack_ready: bool = False,
+    native_library_present: bool = True,
+) -> dict[str, Any]:
+    """Fail-closed engine seam; ok only when library and verified pack exist."""
+    status = engine_status(
+        pack_ready=pack_ready, native_library_present=native_library_present
+    )
+    if status["ready"]:
+        return {"ok": True, "reason": "ok", "provider": TINYASR_PROVIDER}
+    return {"ok": False, "reason": status["reason"], "provider": ""}
 
 
 def _default_transport(url: str, max_bytes: int) -> bytes:
@@ -164,6 +235,10 @@ class TinyAsrPackStore:
     rejected download. ``transport`` is injectable so tests never touch the
     network; the default transport is the existing validated https opener and
     only runs when both permission flags are set.
+
+    A pack download also installs the shared Silero VAD asset (verified the
+    same way); if the VAD download fails, a pack installed by the same call is
+    removed again so nothing partial is kept.
     """
 
     def __init__(
@@ -178,34 +253,50 @@ class TinyAsrPackStore:
 
     # -- paths ---------------------------------------------------------------
 
+    def _asset_path(self, filename: str) -> Path | None:
+        root = self._root.resolve() if self._root.exists() else self._root
+        target = root / filename
+        if self._root.exists() and target.parent != self._root.resolve():
+            return None
+        return target
+
     def _pack_path(self, pack_id: str) -> Path | None:
         spec = PACKS.get(pack_id)
         if spec is None:
             return None
-        root = self._root.resolve() if self._root.exists() else self._root
-        target = root / spec.file
-        if self._root.exists() and not target.parent == self._root.resolve():
-            return None
-        return target
+        return self._asset_path(spec.file)
+
+    @property
+    def vad_asset(self) -> VadSpec:
+        return VAD_ASSET
 
     # -- verification --------------------------------------------------------
+
+    @staticmethod
+    def _verify_asset(path: Path | None, size: int, sha256: str) -> str:
+        """Returns ``missing`` / ``corrupt`` / ``verified``."""
+        if path is None or not path.is_file() or path.is_symlink():
+            return "missing"
+        try:
+            if path.stat().st_size != size:
+                return "corrupt"
+            if _sha256_file(path) != sha256:
+                return "corrupt"
+        except OSError:
+            return "corrupt"
+        return "verified"
 
     def state(self, pack_id: Any) -> str:
         """One of: ``unsupported``, ``missing``, ``verified``, ``corrupt``."""
         if not isinstance(pack_id, str) or pack_id not in PACKS:
             return "unsupported"
         spec = PACKS[pack_id]
-        path = self._pack_path(pack_id)
-        if path is None or not path.is_file() or path.is_symlink():
-            return "missing"
-        try:
-            if path.stat().st_size != spec.size_bytes:
-                return "corrupt"
-            if _sha256_file(path) != spec.sha256:
-                return "corrupt"
-        except OSError:
-            return "corrupt"
-        return "verified"
+        return self._verify_asset(self._pack_path(pack_id), spec.size_bytes, spec.sha256)
+
+    def vad_state(self) -> str:
+        return self._verify_asset(
+            self._asset_path(VAD_ASSET.file), VAD_ASSET.size_bytes, VAD_ASSET.sha256
+        )
 
     def verify(self, pack_id: Any) -> dict[str, Any]:
         """Verify one installed pack. A corrupt file is removed (nothing kept)."""
@@ -241,33 +332,46 @@ class TinyAsrPackStore:
         return {"ok": True, "reason": "ok", "pack_id": pack_id,
                 "bytes": spec.size_bytes, "sha256": spec.sha256}
 
+    def verify_vad(self) -> dict[str, Any]:
+        path = self._asset_path(VAD_ASSET.file)
+        try:
+            size = path.stat().st_size if path is not None and path.is_file() else -1
+            if path is None or not path.is_file() or path.is_symlink():
+                return {"ok": False, "reason": "vad_missing", "removed": False}
+            if size != VAD_ASSET.size_bytes:
+                path.unlink()
+                return {"ok": False, "reason": "vad_size_mismatch", "removed": True}
+            if _sha256_file(path) != VAD_ASSET.sha256:
+                path.unlink()
+                return {"ok": False, "reason": "vad_hash_mismatch", "removed": True}
+        except OSError:
+            return {"ok": False, "reason": "vad_unreadable", "removed": False}
+        return {"ok": True, "reason": "ok", "removed": False}
+
     # -- install -------------------------------------------------------------
 
-    def _install_bytes(self, pack_id: str, data: Any) -> dict[str, Any]:
-        spec = PACKS[pack_id]
+    def _install_asset(
+        self, filename: str, size: int, sha256: str, data: Any, *, label: str
+    ) -> dict[str, Any]:
         if not isinstance(data, (bytes, bytearray)):
-            return {"ok": False, "reason": "download_failed", "installed": False,
-                    "pack_id": pack_id}
+            return {"ok": False, "reason": "download_failed", "installed": False}
         payload = bytes(data)
         if len(payload) > MAX_PACK_BYTES:
-            return {"ok": False, "reason": "pack_too_large", "installed": False,
-                    "pack_id": pack_id}
-        if len(payload) != spec.size_bytes:
-            return {"ok": False, "reason": "pack_size_mismatch", "installed": False,
-                    "pack_id": pack_id, "expected_bytes": spec.size_bytes,
-                    "bytes": len(payload)}
+            return {"ok": False, "reason": f"{label}_too_large", "installed": False}
+        if len(payload) != size:
+            return {"ok": False, "reason": f"{label}_size_mismatch", "installed": False,
+                    "expected_bytes": size, "bytes": len(payload)}
         digest = hashlib.sha256(payload).hexdigest()
-        if digest != spec.sha256:
-            return {"ok": False, "reason": "pack_hash_mismatch", "installed": False,
-                    "pack_id": pack_id, "expected_sha256": spec.sha256, "sha256": digest}
+        if digest != sha256:
+            return {"ok": False, "reason": f"{label}_hash_mismatch", "installed": False,
+                    "expected_sha256": sha256, "sha256": digest}
         try:
             self._root.mkdir(parents=True, exist_ok=True)
             root = self._root.resolve(strict=True)
         except OSError:
-            return {"ok": False, "reason": "pack_store_unavailable", "installed": False,
-                    "pack_id": pack_id}
-        target = root / spec.file
-        tmp = root / (spec.file + ".part")
+            return {"ok": False, "reason": "pack_store_unavailable", "installed": False}
+        target = root / filename
+        tmp = root / (filename + ".part")
         try:
             with tmp.open("wb") as handle:
                 handle.write(payload)
@@ -280,10 +384,15 @@ class TinyAsrPackStore:
                     tmp.unlink()
             except OSError:
                 pass
-            return {"ok": False, "reason": "pack_write_failed", "installed": False,
-                    "pack_id": pack_id}
-        return {"ok": True, "reason": "ok", "installed": True, "pack_id": pack_id,
-                "bytes": spec.size_bytes, "sha256": spec.sha256}
+            return {"ok": False, "reason": "pack_write_failed", "installed": False}
+        return {"ok": True, "reason": "ok", "installed": True,
+                "bytes": size, "sha256": sha256}
+
+    def _install_bytes(self, pack_id: str, data: Any) -> dict[str, Any]:
+        spec = PACKS[pack_id]
+        result = self._install_asset(spec.file, spec.size_bytes, spec.sha256, data, label="pack")
+        result["pack_id"] = pack_id
+        return result
 
     def install_bytes(
         self,
@@ -310,10 +419,11 @@ class TinyAsrPackStore:
         user_confirmed: bool = False,
         fetch: Callable[[str, int], bytes] | None = None,
     ) -> dict[str, Any]:
-        """Download-on-demand: explicit consent first, then size + hash verify.
+        """Download-on-demand: consent first, then size + hash verify pack + VAD.
 
         With no consent nothing is fetched or written. A rejected download
-        leaves no final and no partial file.
+        leaves no final and no partial file. If the VAD asset fails after a
+        new pack was written by this call, that pack is removed again.
         """
         if not isinstance(pack_id, str) or pack_id not in PACKS:
             return {"ok": False, "reason": "language_pack_not_allowed",
@@ -321,19 +431,44 @@ class TinyAsrPackStore:
         if permission_granted is not True or user_confirmed is not True:
             return {"ok": False, "reason": "download_permission_required",
                     "installed": False, "fetched": False, "pack_id": pack_id}
-        if self.state(pack_id) == "verified":
+        already_pack = self.state(pack_id) == "verified"
+        already_vad = self.vad_state() == "verified"
+        if already_pack and already_vad:
             return {"ok": True, "reason": "already_installed", "installed": True,
                     "fetched": False, "pack_id": pack_id}
         spec = PACKS[pack_id]
         transport = fetch if callable(fetch) else self._transport
-        try:
-            data = transport(spec.url, MAX_PACK_BYTES)
-        except Exception as exc:  # noqa: BLE001 - fail closed, nothing kept
-            return {"ok": False, "reason": "download_failed:%s" % type(exc).__name__,
-                    "installed": False, "fetched": True, "pack_id": pack_id}
-        result = self._install_bytes(pack_id, data)
-        result["fetched"] = True
-        return result
+        if not already_pack:
+            try:
+                pack_data = transport(spec.url, MAX_PACK_BYTES)
+            except Exception as exc:  # noqa: BLE001 - fail closed, nothing kept
+                return {"ok": False, "reason": "download_failed:%s" % type(exc).__name__,
+                        "installed": False, "fetched": True, "pack_id": pack_id}
+            packed = self._install_bytes(pack_id, pack_data)
+            if not packed.get("ok"):
+                packed["fetched"] = True
+                return packed
+        if not already_vad:
+            try:
+                vad_data = transport(VAD_ASSET.url, MAX_PACK_BYTES)
+            except Exception as exc:  # noqa: BLE001
+                if not already_pack:
+                    self.remove(pack_id)
+                return {"ok": False,
+                        "reason": "vad_download_failed:%s" % type(exc).__name__,
+                        "installed": False, "fetched": True, "pack_id": pack_id}
+            vad_result = self._install_asset(
+                VAD_ASSET.file, VAD_ASSET.size_bytes, VAD_ASSET.sha256, vad_data,
+                label="vad",
+            )
+            if not vad_result.get("ok"):
+                if not already_pack:
+                    self.remove(pack_id)
+                return {"ok": False, "reason": str(vad_result.get("reason")),
+                        "installed": False, "fetched": True, "pack_id": pack_id}
+        return {"ok": True, "reason": "ok", "installed": True,
+                "fetched": not already_pack or not already_vad, "pack_id": pack_id,
+                "bytes": spec.size_bytes, "sha256": spec.sha256}
 
     # -- lazy single-pack load ----------------------------------------------
 
@@ -350,11 +485,21 @@ class TinyAsrPackStore:
                     "only_one_active": True,
                     "next_step": "Download the %s voice pack from Jumi voice settings."
                     % PACKS[pack_id].label}
+        vad = self.verify_vad()
+        if not vad.get("ok"):
+            return {"ok": False, "reason": str(vad.get("reason") or "vad_missing"),
+                    "pack_id": pack_id, "active": self._active,
+                    "only_one_active": True,
+                    "next_step": "Download the %s voice pack again from Jumi voice "
+                                 "settings (it includes the VAD model)."
+                                 % PACKS[pack_id].label}
         self._active = pack_id
         spec = PACKS[pack_id]
         return {"ok": True, "reason": "ok", "pack_id": pack_id, "active": pack_id,
                 "only_one_active": True, "path": str(self._pack_path(pack_id)),
-                "bytes": spec.size_bytes, "sha256": spec.sha256}
+                "vad_path": str(self._asset_path(VAD_ASSET.file)),
+                "bytes": spec.size_bytes, "sha256": spec.sha256,
+                "vad_sha256": VAD_ASSET.sha256}
 
     def unload(self) -> None:
         self._active = ""
@@ -377,7 +522,7 @@ class TinyAsrPackStore:
             self._active = ""
         return {"ok": True, "reason": "ok", "removed": True}
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, native_library_present: bool = True) -> dict[str, Any]:
         packs: dict[str, dict[str, Any]] = {}
         for pack_id in SUPPORTED_PACK_IDS:
             spec = PACKS[pack_id]
@@ -393,6 +538,8 @@ class TinyAsrPackStore:
                 "installed": state == "verified",
                 "active": self._active == pack_id and state == "verified",
             }
+        installed = [p for p in SUPPORTED_PACK_IDS if self.state(p) == "verified"]
+        any_ready = bool(installed) and self.vad_state() == "verified"
         return {
             "supported": list(SUPPORTED_PACK_IDS),
             "bundled_in_apk": False,
@@ -400,9 +547,19 @@ class TinyAsrPackStore:
             "cloud_speech": False,
             "one_pack_active_at_a_time": True,
             "active": self._active if self.state(self._active) == "verified" else "",
-            "installed": [p for p in SUPPORTED_PACK_IDS if self.state(p) == "verified"],
+            "installed": installed,
             "packs": packs,
-            "engine": engine_status(),
+            "vad": {
+                "file": VAD_ASSET.file,
+                "size_bytes": VAD_ASSET.size_bytes,
+                "sha256": VAD_ASSET.sha256,
+                "state": self.vad_state(),
+                "installed": self.vad_state() == "verified",
+            },
+            "engine": engine_status(
+                pack_ready=any_ready,
+                native_library_present=native_library_present,
+            ),
             "license": TINYASR_LICENSE,
             "source_commit": TINYASR_COMMIT,
         }

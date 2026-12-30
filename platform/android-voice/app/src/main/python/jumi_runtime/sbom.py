@@ -94,6 +94,29 @@ def generate_sbom(root: Any) -> dict[str, Any]:
                 add({"name": child.name, "spec": child.name, "ecosystem": "vendored-native",
                      "source": "platform/android-voice/app/src/main/cpp/third_party/" + child.name})
 
+    # Rust wrapper crates (TinyASR native engine): every non-local package in a
+    # committed Cargo.lock, registry and pinned git dependencies alike.
+    rust_root = root_path / "platform/android-voice/rust"
+    if rust_root.is_dir():
+        for lock_path in sorted(rust_root.glob("*/Cargo.lock")):
+            src_lock = "platform/android-voice/rust/" + lock_path.parent.name + "/Cargo.lock"
+            lock_text = lock_path.read_text(encoding="utf-8")
+            for block in lock_text.split("[[package]]")[1:]:
+                name_m = re.search(r'(?m)^name = "([^"]+)"', block)
+                ver_m = re.search(r'(?m)^version = "([^"]+)"', block)
+                src_m = re.search(r'(?m)^source = "([^"]+)"', block)
+                if not name_m or not ver_m or not src_m:
+                    continue
+                name = name_m.group(1)
+                version = ver_m.group(1)
+                lock_source = src_m.group(1)
+                if "git+" in lock_source:
+                    add({"name": name, "spec": name + " @ " + lock_source, "version": version,
+                         "ecosystem": "cargo", "source": src_lock, "url": lock_source})
+                else:
+                    add({"name": name, "spec": name + "==" + version, "version": version,
+                         "ecosystem": "cargo", "source": src_lock})
+
     # Plugin dedupe: app gradle declares ids without versions while the
     # root gradle pins the same plugins apply-false with versions. Keep
     # only the versioned entry per plugin name (no double count).
@@ -108,6 +131,7 @@ def generate_sbom(root: Any) -> dict[str, Any]:
             "platform/android-voice/app/build.gradle.kts",
             "platform/android-voice/build.gradle.kts",
             "platform/android-voice/app/src/main/cpp/third_party",
+            "platform/android-voice/rust/jumi-tinyasr/Cargo.lock",
         ],
         "component_count": len(components),
         "components": components,

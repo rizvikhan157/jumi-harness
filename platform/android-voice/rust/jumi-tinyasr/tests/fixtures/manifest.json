@@ -1,0 +1,34 @@
+{
+  "note": "Short TTS-generated test fixtures (NOT human recordings and NOT upstream audio): synthesized with Microsoft Edge neural TTS via edge-tts on 2026-12-30, then converted with ffmpeg to 16 kHz mono 16-bit PCM WAV. They exist only for a keyword smoke decode of the seated TinyASR wrapper; no WER, accuracy or 'better than Whisper' claim is made.",
+  "generator": "edge-tts (Microsoft Edge neural voices) + ffmpeg 16 kHz mono pcm_s16le",
+  "generated": "2026-12-30",
+  "fixtures": [
+    {
+      "lang": "en",
+      "pack": "en",
+      "voice": "en-US-AriaNeural",
+      "spoken_text": "the meeting is at five tomorrow",
+      "file": "tts_en_meeting_2026-12-30.wav",
+      "sha256": "1d21b3c0f179a44ffac5220194ac5f704bfa5e3d5dc1084a848b7ac8c0bcc72b",
+      "expect_keywords": "meeting|tomorrow"
+    },
+    {
+      "lang": "bn",
+      "pack": "bn",
+      "voice": "bn-BD-PradeepNeural",
+      "spoken_text": "আগামীকাল সকালে মিটিং আছে",
+      "file": "tts_bn_meeting_2026-12-30.wav",
+      "sha256": "aa0b605e851b6f928eb6308c62473fcbc6837238b7a22cfb638bcf6589281693",
+      "expect_keywords": "মিটিং|সকালে"
+    },
+    {
+      "lang": "hi",
+      "pack": "hi",
+      "voice": "hi-IN-SwaraNeural",
+      "spoken_text": "कल सुबह मीटिंग है",
+      "file": "tts_hi_meeting_2026-12-30.wav",
+      "sha256": "1abf2e3fb8bc32976a2247559d0e7adf3fbd840b6b3757ca867474a1ee28b265",
+      "expect_keywords": "सुबह|meeting"
+    }
+  ]
+}

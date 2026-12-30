@@ -14088,8 +14088,8 @@ Jumi-original equivalent of the studied pattern and label it original.
   pre-Slice-99 behaviour exactly. This wiring code around the copied
   class is original Jumi code and is labelled as such; only the
   counter class/ratio helper are the upstream copy.
-  Notices state after Appendix 5: 374962 bytes, sha256
-  `b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`
+  Notices state after Appendix 5: 379863 bytes, sha256
+  `94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
   (root == APK asset).
 
 ### Hermes candidates read and rejected for copy (evidence from code)
@@ -14205,8 +14205,8 @@ Patterns read upstream (API/tree reads at the pins above, no clone):
   (`word_count`/`send_note` only).
 
 Jumi-original code added this slice (no upstream code copied, so
-THIRD_PARTY_NOTICES.md is unchanged at 374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`):
+THIRD_PARTY_NOTICES.md is unchanged at 379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`):
 
 - `PairingBook.sas_code` / `sas_code_for_peer` (pairing.py): 6-digit
   HMAC SAS over the pairing id under the derived pairing secret;
@@ -14266,8 +14266,8 @@ though the Python was tested since Slice 95/96.
 Built this slice (original Jumi code only — the pairing-link
 logic itself is the existing Jumi-original Slice 95/96
 `pairing_link.py`; no upstream code was read-copied or added,
-so THIRD_PARTY_NOTICES.md is unchanged at 374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`):
+so THIRD_PARTY_NOTICES.md is unchanged at 379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`):
 
 - `JumiCoreBridge.PairingLinkReply` gains the flat `link` scalar;
   `SharedProjectTransport` gains `pairingLinkEncode` /
@@ -14511,8 +14511,8 @@ writer and Slice 104 Keystore custody original Jumi code.
 Owner order (18 Dec 2026): install everything not yet installed, in
 safe recommended scope. No new upstream copy was taken in this slice
 and no new dependency was added; THIRD_PARTY_NOTICES.md is unchanged
-(374962 bytes, sha256
-`b6d684e638b375568bbac5bf98b047a387e0db9780c367c8c82380a81fd9bdc5`).
+(379863 bytes, sha256
+`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`).
 Copilot's Sense/Flow/Vault/Network/Actions text (owner-pasted
 18 Dec 2026) is reference only - no code copied from it, no Actions
 SDK, marketplace or continuous-surveillance surface built. Grok-level
@@ -14745,3 +14745,17 @@ package was added; no model is bundled.
 Locked scope honored: no other language pack (ru/uk/mr/ur inside the
 multi-language files are refused as `language_pack_not_allowed`), no network
 ASR fallback, no cloud speech. Details: `docs/VOICE_ENTRY_AND_TINYASR.md`.
+
+## 30 Dec 2026 — TinyASR native engine seated (Android arm64-v8a + host decode)
+
+Route: upstream crate used directly as a pinned Cargo git dependency (rev
+`c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, Apache-2.0 incl. models; verified
+LICENSE at that pin) inside Jumi's own wrapper crate
+`platform/android-voice/rust/jumi-tinyasr` (`jni = "=0.21.1"`, Cargo.lock
+committed). Upstream ships no Android/JNI binding, so the wrapper is the
+minimal JNI + C ABI over the public Rust API. Rust dependencies and license
+table: THIRD_PARTY_NOTICES Appendix 8; SBOM `cargo` ecosystem (31 entries from
+Cargo.lock). All licenses are MIT / Apache-2.0 / Unlicense-MIT /
+Unicode-3.0; no GPL/AGPL/noncommercial. Decode fixtures are TTS-generated
+(edge-tts, labelled) - not upstream audio, not human recordings; smoke decode
+only, no WER/accuracy claim.
