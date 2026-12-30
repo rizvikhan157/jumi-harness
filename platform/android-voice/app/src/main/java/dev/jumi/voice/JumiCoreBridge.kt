@@ -1191,6 +1191,9 @@ class JumiCoreBridge(private val context: Context) {
         val verified: Boolean = false,
         val stage: String = "",
         val patchFilesJson: String = "",
+        val rulesFilesJson: String = "",
+        val rulesEnabled: Boolean = false,
+        val rulesActive: Boolean = false,
     )
 
     interface PocketTransport {
@@ -1262,6 +1265,11 @@ class JumiCoreBridge(private val context: Context) {
             previewId: String,
             userConfirmedNetwork: Boolean,
         ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        // Repository project rules: detected files, active/inactive state, per-repo toggle.
+        fun pocketRulesState(workspaceId: String, refresh: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketRulesToggle(workspaceId: String, enabled: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
     }
 
     data class CopilotWireReply(
@@ -1494,6 +1502,9 @@ internal object WireReplyParsers {
             verified = truthy(map["verified"]),
             stage = map["stage"]?.toString().orEmpty(),
             patchFilesJson = map["patch_files_json"]?.toString().orEmpty(),
+            rulesFilesJson = map["rules_files_json"]?.toString().orEmpty(),
+            rulesEnabled = truthy(map["rules_enabled"]),
+            rulesActive = truthy(map["rules_active"]),
         )
 
     fun copilot(map: Map<String, Any?>): JumiCoreBridge.CopilotWireReply =

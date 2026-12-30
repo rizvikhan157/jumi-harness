@@ -144,6 +144,9 @@ class PocketRuntimeActivity : Activity() {
         val previewBtn = findViewById<Button>(id("pocket_preview_button"))
         val previewCloseBtn = findViewById<Button>(id("pocket_preview_close_button"))
         val previewStatusText = findViewById<TextView>(id("pocket_preview_status_text"))
+        val rulesStateText = findViewById<TextView>(id("pocket_rules_state_text"))
+        val rulesRefreshBtn = findViewById<Button>(id("pocket_rules_refresh_button"))
+        val rulesToggleBtn = findViewById<Button>(id("pocket_rules_toggle_button"))
         val previewView = findViewById<WebView>(id("pocket_preview_webview"))
         previewWebView = previewView
         var pendingEditSha = ""
@@ -158,6 +161,7 @@ class PocketRuntimeActivity : Activity() {
         var pendingPushPreviewId = ""
         var pendingPushBranch = ""
         var populatingCommitFiles = false
+        var rulesEnabledState = false
 
         fun parseJsonArray(raw: String): JSONArray = try {
             JSONArray(raw)
@@ -320,6 +324,66 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        fun renderRulesState(reply: JumiCoreBridge.PocketReply) {
+            if (!reply.ok) {
+                rulesEnabledState = false
+                rulesToggleBtn.isEnabled = false
+                rulesToggleBtn.text = "Rules: unavailable"
+                rulesStateText.text = "Project rules unavailable: ${reply.reason.ifBlank { "unknown" }}"
+                return
+            }
+            rulesEnabledState = reply.rulesEnabled
+            rulesToggleBtn.isEnabled = true
+            rulesToggleBtn.text = if (reply.rulesEnabled) "Rules: on (tap to disable)" else "Rules: off (tap to enable)"
+            val files = try {
+                JSONArray(reply.rulesFilesJson)
+            } catch (t: Throwable) {
+                JSONArray()
+            }
+            if (files.length() == 0) {
+                rulesStateText.text =
+                    "Project rules: no supported rules file found (AGENTS.md, CLAUDE.md, .cursorrules, " +
+                        ".github/muse-instructions.md, .cursor/rules/*, .jumi/rules/*). Nothing is injected."
+                return
+            }
+            val lines = mutableListOf<String>()
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val status = f.optString("status", "blocked")
+                val label = when {
+                    status == "blocked" -> "blocked: ${f.optString("reason").ifBlank { "blocked" }}"
+                    !reply.rulesEnabled -> "inactive (toggle off)"
+                    status == "truncated" -> "active, truncated: ${f.optString("reason").ifBlank { "bounded" }}"
+                    else -> "active"
+                }
+                lines.add(
+                    "${f.optString("path")} — $label (${f.optInt("chars")} chars, sha ${f.optString("sha256").take(12)})"
+                )
+            }
+            val header = when {
+                !reply.rulesEnabled -> "Project rules: OFF for this repo — nothing is injected."
+                reply.rulesActive -> "Project rules: ACTIVE — injected into every generation context as untrusted guidance."
+                else -> "Project rules: found but nothing active."
+            }
+            rulesStateText.text = header + "\n" + lines.joinToString("\n")
+        }
+
+        fun refreshRulesState(workspaceId: String, refresh: Boolean = false) {
+            val transport = pocketTransport()
+            if (transport == null) {
+                rulesStateText.text = "Pocket Runtime transport unavailable."
+                return
+            }
+            executor.execute {
+                val reply = transport.pocketRulesState(workspaceId, refresh)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId == workspaceId) {
+                        renderRulesState(reply)
+                    }
+                }
+            }
+        }
+
         runBtn.isEnabled = false
         depsBox.isEnabled = false
 
@@ -349,6 +413,7 @@ class PocketRuntimeActivity : Activity() {
                     commitApprovalBox.isChecked = false
                     pushNetworkBox.isChecked = false
                     refreshGitState(state.workspaceId)
+                    refreshRulesState(state.workspaceId)
                 }
                 return@setOnClickListener
             }
@@ -412,6 +477,7 @@ class PocketRuntimeActivity : Activity() {
                     commitApprovalBox.isChecked = false
                     pushNetworkBox.isChecked = false
                     refreshGitState(reply.workspaceId)
+                    refreshRulesState(reply.workspaceId)
                 }
             }
         }
@@ -900,6 +966,32 @@ class PocketRuntimeActivity : Activity() {
             } else {
                 gitStateText.text = "Reading Git state..."
                 refreshGitState(wid)
+            }
+        }
+
+        rulesRefreshBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId
+            if (wid == null) {
+                rulesStateText.text = "Inspect a repository first."
+            } else {
+                rulesStateText.text = "Re-reading project rules files..."
+                refreshRulesState(wid, true)
+            }
+        }
+
+        rulesToggleBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val transport = pocketTransport() ?: run {
+                rulesStateText.text = "Pocket Runtime transport unavailable."
+                return@setOnClickListener
+            }
+            val next = !rulesEnabledState
+            rulesStateText.text = if (next) "Turning project rules on..." else "Turning project rules off..."
+            executor.execute {
+                val reply = transport.pocketRulesToggle(wid, next)
+                runOnUiThread {
+                    if (controller.activeInspection?.workspaceId == wid) renderRulesState(reply)
+                }
             }
         }
 

@@ -3383,6 +3383,20 @@ two-phone claim. Guarded by `test_beast_slice97.py` (inserted after
 slice96 in the exact-CI list).
 
 
+**Gap #1 project-rule auto-load record (2026-12-30, base `bfe50db`):**
+`jumi_runtime/pocket_runtime/project_rules.py` is original stdlib-only Jumi
+code; no code was imported and no dependency changed (SBOM and
+THIRD_PARTY_NOTICES untouched). Patterns were read at pinned commits with
+licenses re-verified live on GitHub: opencode `1bee8efe` (MIT), Continue
+`5522c6f4` (Apache-2.0), Cline `9989d143` (Apache-2.0), Goose `250d77de`
+(Apache-2.0) — all **pattern-only** (TS/Effect, VS Code/IDE abstraction and
+Rust crates are not phone-fit separable components); Aider `5dc9490b`
+(Apache-2.0) rejected for this gap (no auto-discovery: `CONVENTIONS.md` is
+explicit `/read` config only); agents.md `d001185d` (MIT) spec read only.
+No notice obligation attaches. Full record: `docs/PROJECT_RULES_AUTO_LOAD.md`
+and the addendum in `docs/OPEN_SOURCE_REUSE_AUDIT.md`.
+
+
 ## 5. Notice obligations for a shipped APK
 
 1. **PSF-2.0** — CPython bundled by Chaquopy. Full license text required.

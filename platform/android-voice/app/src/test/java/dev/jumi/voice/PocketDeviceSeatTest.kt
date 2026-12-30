@@ -139,6 +139,24 @@ object PocketDeviceSeatTest {
         check("layout has preview webview + controls", layout.contains("@+id/pocket_preview_webview") &&
             layout.contains("@+id/pocket_preview_button") && layout.contains("@+id/pocket_preview_close_button"))
 
+        // Project rules auto-load seat (gap #1): detected rules files, active/inactive
+        // state and a per-repo toggle wired across bridge, both hosts and the UI.
+        check("transport exposes rules state call", chaquopy.contains("\"pocket_rules_state\""))
+        check("transport exposes rules toggle call", chaquopy.contains("\"pocket_rules_toggle\""))
+        check("reflective host wires rules state", runtime.contains("wireMap(\"pocket_rules_state\""))
+        check("reflective host wires rules toggle", runtime.contains("wireMap(\"pocket_rules_toggle\""))
+        check("bridge interface has pocketRulesState", bridge.contains("fun pocketRulesState("))
+        check("bridge interface has pocketRulesToggle", bridge.contains("fun pocketRulesToggle("))
+        check("reply parser maps rules_files_json", bridge.contains("map[\"rules_files_json\"]"))
+        check("reply parser maps rules_enabled", bridge.contains("map[\"rules_enabled\"]"))
+        check("reply parser maps rules_active", bridge.contains("map[\"rules_active\"]"))
+        check("activity queries rules state", activity.contains("pocketRulesState("))
+        check("activity toggles rules", activity.contains("pocketRulesToggle("))
+        check("activity renders rules state", activity.contains("renderRulesState(") && activity.contains("rulesFilesJson"))
+        check("layout has rules state text", layout.contains("@+id/pocket_rules_state_text"))
+        check("layout has rules refresh + toggle buttons",
+            layout.contains("@+id/pocket_rules_refresh_button") && layout.contains("@+id/pocket_rules_toggle_button"))
+
         println("PocketDeviceSeatTest passed=$passed failed=$failed")
         if (failed > 0) {
             throw AssertionError("PocketDeviceSeatTest failed=$failed")

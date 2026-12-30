@@ -14548,3 +14548,35 @@ OpenBot rejected for copy and OpenMausBot pattern-only
 (Slice 100); Slice 101 pairing-link wiring, Slice 103 local-note
 writer, Slice 104 Keystore custody and all Slice 105 surfaces
 original Jumi code.
+
+---
+
+## Addendum — repository project-rule auto-load (2026-12-30, gap #1)
+
+**Base:** `feat/jumi-beast-architecture` at
+`bfe50db3d9e21df2978ab8be6b7f7d57edcc5503`. **No code was vendored, copied
+or linked in this addendum**; one new stdlib-only Jumi module
+(`jumi_runtime/pocket_runtime/project_rules.py`) implements the pattern and is
+labelled **pattern-only**. No dependency changed (SBOM and
+THIRD_PARTY_NOTICES untouched).
+
+Licenses were re-verified live on GitHub (2026-12-30) and each repo was cloned
+blobless at the pinned commit below; the rules-loading files were read before
+any Jumi code was written. Full record: `docs/PROJECT_RULES_AUTO_LOAD.md`.
+
+| Source | Canonical repo | Pinned commit | License at pinned SHA | Verdict | Phone-fit / separable component? |
+| --- | --- | --- | --- | --- | --- |
+| opencode | https://github.com/anomalyco/opencode (formerly sst/opencode) | `1bee8efe165ca1fadb7586b773beca9211ac65a4` | MIT (`LICENSE` blob sha `6439474b…`) | pattern-only | No — TypeScript on the Effect runtime; `instruction-discovery.ts` / `config/plugin/instruction.ts` are not separable from that runtime |
+| Continue | https://github.com/continuedev/continue | `5522c6f44ca0ac3528b37244818fbfa39b5af470` | Apache-2.0 (`LICENSE` sha `c25dc176…`) | pattern-only | No — VS Code/JetBrains `IDE` abstraction + `@continuedev/config-yaml` |
+| Cline | https://github.com/cline/cline | `9989d14323e87ca176c90916100e9437751b9129` | Apache-2.0 (`LICENSE` sha `05ae14a3…`) | pattern-only | No — VS Code extension host + `@cline/shared` SDK storage resolvers |
+| Goose | https://github.com/aaif-goose/goose (`block/goose` redirects) | `250d77def390b48065d22aa8841e1404361b69d8` | Apache-2.0 (`LICENSE` sha `c83043d4…`) | pattern-only | No — Rust with `ignore`/`shell_words` crates and a desktop host |
+| Aider | https://github.com/Aider-AI/aider | `5dc9490bb35f9729ef2c95d00a19ccd30c26339c` | Apache-2.0 (`LICENSE.txt` sha `d6456956…`) | rejected for this gap | No auto-discovery to take: `CONVENTIONS.md` is only loaded via explicit `/read` or `.aider.conf.yml` |
+| agents.md spec | https://github.com/agentsmd/agents.md | `d001185d792eb6402a58e4cbef1c228b309ec25d` | MIT (`LICENSE` sha `e5ad2c5a…`) | spec read only | Format/spec site, no loader code |
+
+Patterns taken (reimplemented in Jumi's own code, not copied): root-level agent
+files first (`AGENTS.md`, `CLAUDE.md`), then tool-specific files/directories
+(`.cursorrules`, `.cursor/rules/*`, `.github/muse-instructions.md`,
+`.jumi/rules/*`); workspace-confined reads; hashed bounded text; a bounded
+rules block injected into the prompt before repository files. None of the four
+TS/Rust loaders was phone-fit as a component, so no component was integrated
+and no pin/attribution/SBOM obligation attaches to shipped code.

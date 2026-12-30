@@ -1788,6 +1788,22 @@ object JumiRuntime {
                 ?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
 
+        override fun pocketRulesState(
+            workspaceId: String,
+            refresh: Boolean,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_rules_state", workspaceId, refresh)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
+        override fun pocketRulesToggle(
+            workspaceId: String,
+            enabled: Boolean,
+        ): JumiCoreBridge.PocketReply =
+            wireMap("pocket_rules_toggle", workspaceId, enabled)
+                ?.let { WireReplyParsers.pocket(it) }
+                ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
+
         override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
             wireMap("pocket_git_state", workspaceId)?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")

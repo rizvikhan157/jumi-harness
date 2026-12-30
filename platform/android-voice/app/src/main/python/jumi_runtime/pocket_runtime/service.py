@@ -66,6 +66,11 @@ from .index import WorkspaceIndexStore, find_references as index_find_references
 from .isolated_runner import infer_toolchain
 from .jobs import JobControlError, PocketJob, PocketJobRunner, PocketJobStore
 from .pacing import DeviceState, PacingDecision, ThermalPacer, parse_device_state_payload
+from .project_rules import (
+    ProjectRulesStore,
+    public_rules_state,
+    render_rules_context,
+)
 from .sandbox import ExecutionRequest, ExecutionResult, IsolatedWorkspaceRunner, ResourceLimits
 from .secretfree import scrub_obj, scrub_text
 from .testrunner import (
@@ -256,6 +261,7 @@ class PocketRuntimeService:
         self._git_client = GitHttpClient(egress=self.egress) if git_client is _DEFAULT else git_client
         self.jobs = job_store or PocketJobStore(self.root / "_state")
         self.indexes = index_store or WorkspaceIndexStore(self.root / "_state" / "indexes")
+        self.rules = ProjectRulesStore(self.root / "_state" / "rules")
         self._credential_resolver = credential_resolver or resolve_custody_credential
         self._device_state_provider = device_state_provider
         self.pacer = pacer or ThermalPacer()
@@ -386,7 +392,7 @@ class PocketRuntimeService:
             "history_available": False,
             "fallback_reason": fallback_reason,
         }
-        self.indexes.build_and_save(assessment.workspace_id, assessment.workspace_path)
+        self._reindex_workspace(assessment.workspace_id, assessment.workspace_path)
         return self._to_card(assessment)
 
     def _resolve_credential(self, handle: str | None) -> GitCredential | None:
@@ -527,7 +533,7 @@ class PocketRuntimeService:
             "clone_state": "imported",
             "history_available": False,
         }
-        self.indexes.build_and_save(assessment.workspace_id, assessment.workspace_path)
+        self._reindex_workspace(assessment.workspace_id, assessment.workspace_path)
         return self._to_card(assessment)
 
     # -- clone job steps ---------------------------------------------------
@@ -666,7 +672,7 @@ class PocketRuntimeService:
                 "checked_out_files": checkout_result.get("files", 0),
                 "skipped_entries": len(checkout_result.get("skipped", []) or []),
             }
-            index = self.indexes.build_and_save(workspace_id, final)
+            index = self._reindex_workspace(workspace_id, final)
             return {"workspace_id": workspace_id, "index_files": index["file_count"]}
 
         return {
@@ -1504,7 +1510,7 @@ class PocketRuntimeService:
                 file_count=result["file_count"],
             )
             assessment = self._require(workspace_id)
-            self.indexes.build_and_save(workspace_id, assessment.workspace_path)
+            self._reindex_workspace(workspace_id, assessment.workspace_path)
             return {
                 **outcome,
                 "status": "committed",
@@ -2032,13 +2038,71 @@ class PocketRuntimeService:
 
     # -- project index -----------------------------------------------------
 
+    def _reindex_workspace(self, workspace_id: str, workspace_path: Path) -> dict[str, Any]:
+        """Rebuild the project index and re-read project rules when hashes changed."""
+        index = self.indexes.build_and_save(workspace_id, workspace_path)
+        self.rules.refresh(workspace_id, Path(workspace_path))
+        return index
+
     def workspace_index(self, workspace_id: str, *, rebuild: bool = False) -> dict[str, Any]:
         assessment = self._require(workspace_id)
         if not rebuild:
             loaded = self.indexes.load(workspace_id)
             if loaded is not None:
                 return loaded
-        return self.indexes.build_and_save(workspace_id, assessment.workspace_path)
+        return self._reindex_workspace(workspace_id, assessment.workspace_path)
+
+    # -- repository project rules -----------------------------------------
+
+    def project_rules_state(self, workspace_id: str) -> dict[str, Any]:
+        """Detected rules files, active/inactive state and the per-repo toggle.
+
+        After an app kill the persisted record is read back as-is: no workspace
+        file is re-read and nothing is rewritten while the hashes are unchanged.
+        """
+        assessment = self._require_for_job(workspace_id)
+        record = self.rules.load_or_discover(workspace_id, assessment.workspace_path)
+        return public_rules_state(record)
+
+    def refresh_project_rules(self, workspace_id: str) -> dict[str, Any]:
+        assessment = self._require_for_job(workspace_id)
+        record = self.rules.refresh(workspace_id, assessment.workspace_path)
+        return {**public_rules_state(record), "changed": bool(record.get("changed")), "reused": bool(record.get("reused"))}
+
+    def set_project_rules_enabled(self, workspace_id: str, enabled: bool) -> dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise ValueError("invalid_enabled")
+        assessment = self._require_for_job(workspace_id)
+        record = self.rules.set_enabled(workspace_id, enabled, assessment.workspace_path)
+        return public_rules_state(record)
+
+    def _project_rules_for_generation(self, workspace_id: str) -> tuple[str, dict[str, Any]]:
+        """Bounded rules text + compact metadata for one generation context."""
+        try:
+            assessment = self._require_for_job(workspace_id)
+        except KeyError:
+            return "", {"active": False, "enabled": False, "state": "unknown_workspace", "files": [], "conflicts": []}
+        record = self.rules.load_or_discover(workspace_id, assessment.workspace_path)
+        text = render_rules_context(record)
+        conflicts = list(record.get("conflicts") or [])
+        return text, {
+            "enabled": bool(record.get("enabled")),
+            "active": bool(record.get("active")),
+            "state": str(record.get("state") or ""),
+            "files": [
+                {
+                    "path": str(item.get("path") or ""),
+                    "status": str(item.get("status") or ""),
+                    "sha256": str(item.get("sha256") or ""),
+                    "chars": int(item.get("chars") or 0),
+                    "reason": str(item.get("reason") or ""),
+                }
+                for item in (record.get("files") or [])
+                if isinstance(item, dict)
+            ],
+            "chars": len(text),
+            "conflicts": conflicts,
+        }
 
     def index_summary(self, workspace_id: str) -> dict[str, Any]:
         index = self.workspace_index(workspace_id)
@@ -2267,7 +2331,7 @@ class PocketRuntimeService:
             dependency_download_approved=False,
         )
         self._assessments[workspace_id] = updated
-        self.indexes.build_and_save(workspace_id, updated.workspace_path)
+        self._reindex_workspace(workspace_id, updated.workspace_path)
         return [hashlib.sha256(item["payload"]).hexdigest() for item in staged]
 
     # -- egress ------------------------------------------------------------
@@ -2409,6 +2473,9 @@ class PocketRuntimeService:
             lambda rel: self.read_file(workspace_id, rel, max_bytes=256 * 1024),
             max_files=max_files,
         )
+        # Project rules come from the repository (untrusted data): bounded text only,
+        # placed before the model sees files; the gates stay in code below and above.
+        rules_text, rules_info = self._project_rules_for_generation(workspace_id)
         ctx: dict[str, Any] = {
             "plan": None,
             "proposals": [],
@@ -2551,6 +2618,7 @@ class PocketRuntimeService:
                     plan=ctx["plan"],
                     failure_context=failure_context,
                     round_no=round_no,
+                    project_rules=rules_text,
                 )
                 start = time.perf_counter()
                 try:
@@ -2584,6 +2652,7 @@ class PocketRuntimeService:
             "latency_ms": ctx["latency_ms"],
             "schema_rejections": int(stats.get("rejected", 0)),
             "relevant_files": [item.as_dict() for item in relevant],
+            "project_rules": rules_info,
         }
         if ctx["proposals"]:
             files = [
@@ -2678,6 +2747,7 @@ class PocketRuntimeService:
             "model_label": str(outcome.get("model_label") or ""),
             "generation": {k: v for k, v in meta.items() if k != "relevant_files"},
             "relevant_files": meta.get("relevant_files") or [],
+            "project_rules": meta.get("project_rules") or {},
             "postcondition": None,
             "created_ts": now_ts(),
         }
@@ -2693,6 +2763,19 @@ class PocketRuntimeService:
                 "files": len(files),
             }
         )
+        rules_info = meta.get("project_rules") or {}
+        if rules_info:
+            task["project_rules"] = rules_info
+            if rules_info.get("conflicts") and rules_info.get("active"):
+                # Rules text tried to switch off a gate. The gates are code, so they
+                # still held; the conflict is logged, never silently accepted.
+                task.setdefault("events", []).append(
+                    {
+                        "stage": "project_rules",
+                        "status": "blocked",
+                        "reason": "rules_conflict_safety_wins:%d" % len(rules_info["conflicts"]),
+                    }
+                )
         task["updated_ts"] = now_ts()
         self.tasks.save(task["task_id"], task)
         return self._generation_reply(task, patch)
@@ -3493,7 +3576,7 @@ class PocketRuntimeService:
             index = self.indexes.load(job.workspace_id)
             if index is None:
                 assessment_for_index = self._approved_assessment_for_job(job)
-                index = self.indexes.build_and_save(
+                index = self._reindex_workspace(
                     job.workspace_id, assessment_for_index.workspace_path
                 )
             fingerprint = workspace_fingerprint(index)

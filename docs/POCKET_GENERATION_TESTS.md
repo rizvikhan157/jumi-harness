@@ -110,6 +110,15 @@ receipt; non-zero exit yields `failed`; a supported run that exits 0 yields
 `passed`. Unsupported toolchain/project or a closed runner gate is always
 `blocked` with its exact reason, never a fake pass.
 
+## Repository project rules (gap #1)
+
+Before the model sees repository files, the generation prompt carries a bounded
+block of untrusted project rules auto-detected on clone/import (`AGENTS.md`,
+`CLAUDE.md`, `.cursorrules`, `.github/muse-instructions.md`, `.cursor/rules/*`,
+`.jumi/rules/*`). Detection, safe read limits, persistence, the per-repo toggle
+and the conflict logging are documented in `docs/PROJECT_RULES_AUTO_LOAD.md`;
+bridge: `pocket_rules_state`, `pocket_rules_toggle`.
+
 ## Measurement extensions (`measure.py`)
 
 - `generation_tool_call_correctness` / `run_generation_tool_correctness()`:

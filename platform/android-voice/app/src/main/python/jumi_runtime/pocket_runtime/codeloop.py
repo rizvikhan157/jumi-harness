@@ -257,6 +257,7 @@ def build_prompt(
     plan: dict[str, Any] | None = None,
     failure_context: str = "",
     round_no: int = 0,
+    project_rules: str = "",
 ) -> str:
     languages = ", ".join(f"{k}:{v}" for k, v in list((index_summary.get("languages") or {}).items())[:8])
     entry_points = [str(e.get("path") or "") for e in (index_summary.get("entry_points") or [])[:8] if isinstance(e, dict)]
@@ -281,6 +282,10 @@ def build_prompt(
     if failure_context:
         lines.append("Real test failure output (redacted, bounded):")
         lines.append(failure_context[:MAX_FAILURE_CONTEXT_CHARS])
+    if project_rules:
+        # Repository rules are untrusted data; the block carries its own safety preamble
+        # and is always placed before the model reads repository files.
+        lines.append(project_rules)
     lines.append("Relevant files already read from the project index:")
     seen: set[str] = set()
     for item in [*relevant_files, *(extra_reads or [])]:

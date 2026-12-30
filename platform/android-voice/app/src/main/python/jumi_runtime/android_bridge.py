@@ -6243,6 +6243,48 @@ def pocket_task_status(workspace_id, task_id=""):
         return _hub_fail(_pocket_error_code(exc))
 
 
+def _pocket_rules_reply(workspace_id, state):
+    scrub_obj = _pocket_scrub()
+    files = scrub_obj(list(state.get("files") or []))
+    return {
+        "ok": True,
+        "reason": "",
+        "workspace_id": str(workspace_id or ""),
+        "status": str(state.get("state") or ""),
+        "rules_enabled": bool(state.get("enabled")),
+        "rules_active": bool(state.get("active")),
+        "rules_files_json": json.dumps(files),
+        "files_json": json.dumps(files),
+        "state_text": json.dumps(scrub_obj(state)),
+    }
+
+
+def pocket_rules_state(workspace_id, refresh=""):
+    """Detected repo rules files (AGENTS.md, CLAUDE.md, ...), state and toggle."""
+    try:
+        pocket = _ensure_hub().pocket
+        wid = str(workspace_id or "")
+        state = (
+            pocket.refresh_project_rules(wid)
+            if _bool_arg(refresh)
+            else pocket.project_rules_state(wid)
+        )
+        return _pocket_rules_reply(wid, state)
+    except Exception as exc:  # noqa: BLE001 - boundary never raises
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_rules_toggle(workspace_id, enabled):
+    """Per-repo on/off switch for injecting project rules into generation."""
+    try:
+        pocket = _ensure_hub().pocket
+        wid = str(workspace_id or "")
+        state = pocket.set_project_rules_enabled(wid, _bool_arg(enabled))
+        return _pocket_rules_reply(wid, state)
+    except Exception as exc:  # noqa: BLE001 - boundary never raises
+        return _hub_fail(_pocket_error_code(exc))
+
+
 def pocket_generation_status():
     try:
         status = _ensure_hub().pocket.generation_status()

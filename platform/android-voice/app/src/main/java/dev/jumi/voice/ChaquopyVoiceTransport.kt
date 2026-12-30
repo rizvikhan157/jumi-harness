@@ -1748,6 +1748,16 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         jobId: String,
     ): JumiCoreBridge.PocketReply = pocketCall("pocket_test_control", workspaceId, action, jobId)
 
+    override fun pocketRulesState(
+        workspaceId: String,
+        refresh: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_rules_state", workspaceId, refresh)
+
+    override fun pocketRulesToggle(
+        workspaceId: String,
+        enabled: Boolean,
+    ): JumiCoreBridge.PocketReply = pocketCall("pocket_rules_toggle", workspaceId, enabled)
+
     override fun pocketGitState(workspaceId: String): JumiCoreBridge.PocketReply =
         pocketCall("pocket_git_state", workspaceId)
 
