@@ -181,7 +181,7 @@ object TinyAsrSeatTest {
         val pack = read("app/src/main/java/dev/jumi/voice/JumiVoicePack.kt") ?: ""
         check("JumiVoicePack calls the auto ensure bridge with device locale",
             pack.contains("voicePackEnsure") && pack.contains("deviceLocale") &&
-                pack.contains("voice_pack_auto_ensure") == false)
+                pack.contains("JumiVoicePack.ensureWithRetry") == false)
         check("JumiVoicePack retries only offline/failed with bounded attempts",
             pack.contains("ensureWithRetry") && pack.contains("\"offline\", \"failed\"") &&
                 pack.contains("maxAttempts"))
