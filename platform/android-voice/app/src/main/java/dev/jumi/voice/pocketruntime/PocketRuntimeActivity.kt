@@ -35,6 +35,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.jumi.voice.JumiCoreBridge
 import dev.jumi.voice.JumiRuntime
+import dev.jumi.voice.MainActivity
+import dev.jumi.voice.shell.JumiMode
+import dev.jumi.voice.shell.JumiModeBarView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -118,6 +121,17 @@ class PocketRuntimeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(resources.getIdentifier("activity_pocket_runtime", "layout", packageName))
+
+        // Coworker | Codes shell (30 Dec 2026): the seated Codes screen
+        // keeps its own surface; the shared pill switches back to the
+        // Coworker screen without cancelling or duplicating Codes work.
+        JumiModeBarView.installSlot(
+            this,
+            findViewById(id("jumi_mode_bar_slot")),
+            JumiMode.CODES,
+        ) { mode ->
+            if (mode == JumiMode.COWORKER) openCoworkerFromShell()
+        }
 
         val repoInput = findViewById<EditText>(id("pocket_repo_url_input"))
         val inspectBtn = findViewById<Button>(id("pocket_inspect_button"))
@@ -2218,6 +2232,19 @@ class PocketRuntimeActivity : Activity() {
         } catch (t: Throwable) {
             ""
         }
+    }
+
+    // Coworker | Codes shell: the pill's Coworker segment returns to the
+    // existing chat screen in the same task (REORDER_TO_FRONT keeps both
+    // surfaces and their state instead of recreating or cancelling work).
+    private fun openCoworkerFromShell() {
+        JumiModeBarView.remember(this, JumiMode.COWORKER)
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        )
+        @Suppress("DEPRECATION")
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
     override fun onResume() {

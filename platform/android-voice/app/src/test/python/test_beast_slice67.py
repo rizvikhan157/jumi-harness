@@ -84,20 +84,22 @@ def _segment(text, start, end):
     return text[text.index(start):text.index(end, text.index(start))]
 
 
-def test_logo_recrop_slice67():
-    logo = _res() / "drawable-nodpi/jumi_logo.png"
-    data = logo.read_bytes()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n"
-    # Slice 67 recrop just inside the sheet box border (the slice-66
-    # crop carried border+glow padding that made Zozo look thin).
-    assert struct.unpack(">II", data[16:24]) == (176, 194)
-    assert len(data) == LOGO_BYTES
-    assert hashlib.sha256(data).hexdigest() == LOGO_SHA256
+def test_logo_removed_slice67():
+    # Zozo removed from the UI (30 Dec 2026): the mascot crop that
+    # slice 66/67 seated as the small UI logo is deleted together with
+    # its asset; only the existing J brand mark and plain wordmark stay.
+    assert not (_res() / "drawable-nodpi/jumi_logo.png").exists()
+    assert not (_res() / "drawable-nodpi").exists()
     main = _main()
     shared = (_voice() / "SharedProjectsActivity.kt").read_text()
     for label, text in (("Main", main), ("Shared", shared)):
-        assert "R.drawable.jumi_logo" in text, label
-        assert "ImageView.ScaleType.FIT_CENTER" in text, label
+        assert "R.drawable.jumi_logo" not in text, label
+        assert "jumi_logo" not in text.lower(), label
+    assert "R.drawable.ic_launcher_foreground" in shared
+    assert "ImageView.ScaleType.FIT_CENTER" in shared
+    # The mascot colour name is gone from the token sheet as well.
+    colors = (_res() / "values/colors.xml").read_text()
+    assert "zozo" not in colors.lower()
 
 
 def test_tone_bounded_slice67():

@@ -184,10 +184,9 @@ class SharedProjectsActivity : AppCompatActivity() {
             refreshActiveAccess()
         }
 
-        // Slice 66 logo refinement: same owner-supplied Zozo crop
-        // as the MainActivity header logo, small size only.
+        // No mascot in the UI: the existing J brand mark only.
         val logo = ImageView(this).apply {
-            setImageResource(R.drawable.jumi_logo)
+            setImageResource(R.drawable.ic_launcher_foreground)
             contentDescription = getString(R.string.app_name)
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))

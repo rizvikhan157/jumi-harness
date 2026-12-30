@@ -3,7 +3,7 @@
     <!-- Midnight Ownership 2.0 tokens (owner directive, 20 Dec 2026):
          Background #000000, Surface #17171B, raised/composer surface
          #1C1C1E, Primary text #FFFFFF, Secondary text #A1A1AA,
-         Jumi Purple #8B5CF6, Zozo Cyan #22D3EE, Success #34D399.
+         Jumi Purple #8B5CF6, Accent Cyan #22D3EE, Success #34D399.
          Usage: ~90% black/neutral, 8% white/type, 2% signature accent;
          purple/cyan only for meaningful interaction states.
          Token map: jumi_surface is the base surface (#17171B);
@@ -18,11 +18,13 @@
     <color name="jumi_icon_background">#FF050505</color>
     <color name="ic_launcher_background">#FF050505</color>
     <color name="jumi_border">#FF2A2A34</color>
+    <!-- Coworker | Codes mode pill: grey track, darker selected pill. -->
+    <color name="jumi_mode_track">#FF33333A</color>
+    <color name="jumi_mode_selected">#FF101014</color>
     <color name="jumi_bubble_user">#FF26262E</color>
     <color name="jumi_primary">#FFFFFFFF</color>
     <color name="jumi_brand_purple">#FF8B5CF6</color>
     <color name="jumi_network_cyan">#FF22D3EE</color>
-    <color name="jumi_zozo_cyan">#FF22D3EE</color>
     <color name="jumi_local_green">#FF34D399</color>
     <color name="jumi_warning_amber">#FFFBBF24</color>
     <color name="jumi_danger_red">#FFFB7185</color>

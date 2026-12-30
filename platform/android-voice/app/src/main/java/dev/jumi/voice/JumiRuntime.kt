@@ -1143,6 +1143,37 @@ object JumiRuntime {
         ): JumiCoreBridge.AgentRosterReply =
             agentRosterCall("agent_team_workspace", planId)
 
+        // Coworker auto multi-agent (30 Dec 2026): reflective host.
+        override fun coworkerTaskSubmit(
+            text: String,
+        ): JumiCoreBridge.AgentRosterReply =
+            agentRosterCall("coworker_task_submit", text)
+
+        override fun coworkerTaskProgress(
+            planId: String,
+        ): JumiCoreBridge.AgentRosterReply =
+            agentRosterCall("coworker_task_progress", planId)
+
+        override fun coworkerTaskSummary(
+            planId: String,
+        ): JumiCoreBridge.AgentRosterReply =
+            agentRosterCall("coworker_task_summary", planId)
+
+        override fun coworkerTaskPause(
+            taskId: String,
+        ): JumiCoreBridge.AgentRosterReply =
+            agentRosterCall("coworker_task_pause", taskId)
+
+        override fun coworkerTaskResume(
+            taskId: String,
+        ): JumiCoreBridge.AgentRosterReply =
+            agentRosterCall("coworker_task_resume", taskId)
+
+        override fun coworkerTaskCancel(
+            taskId: String,
+        ): JumiCoreBridge.AgentRosterReply =
+            agentRosterCall("coworker_task_cancel", taskId)
+
         private fun agentRosterCall(
             fn: String,
             vararg args: Any?,
@@ -1202,6 +1233,10 @@ object JumiRuntime {
                 cancelled = map["cancelled"]?.toString()?.toIntOrNull() ?: 0,
                 archived = map["archived"]?.toString()?.toIntOrNull() ?: 0,
                 workspaceText = map["workspace_text"]?.toString().orEmpty(),
+                strategy = map["strategy"]?.toString().orEmpty(),
+                agentCount = map["agent_count"]?.toString()?.toIntOrNull() ?: 0,
+                verifiedDone = map["verified_done"]?.toString()?.toIntOrNull() ?: 0,
+                summaryText = map["summary_text"]?.toString().orEmpty(),
             )
 
         private fun agentRosterFailure(reason: String) =

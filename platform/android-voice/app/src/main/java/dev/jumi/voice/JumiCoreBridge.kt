@@ -735,6 +735,14 @@ class JumiCoreBridge(private val context: Context) {
         // built in Python from verified runtime state. Empty when
         // unavailable; never carries instructions or result bodies.
         val workspaceText: String = "",
+        // Coworker auto multi-agent (30 Dec 2026): strategy word
+        // (single / sequential / parallel), how many agents the system
+        // chose, how many steps verified done, and the consolidated
+        // plain-word answer. Verified results themselves never cross.
+        val strategy: String = "",
+        val agentCount: Int = 0,
+        val verifiedDone: Int = 0,
+        val summaryText: String = "",
     )
 
     /**
@@ -864,6 +872,28 @@ class JumiCoreBridge(private val context: Context) {
         // actual state) from agent_team_workspace. Fail-closed
         // default like every other team act above.
         fun agentTeamWorkspace(planId: String): AgentRosterReply =
+            AgentRosterReply(ok = false, reason = "unavailable")
+
+        // Coworker auto multi-agent (30 Dec 2026): the system decides
+        // how many agents one Coworker task needs from the work type.
+        // Host-invoked only; every sub-task runs the one roster gate
+        // with confirmed=false inside Python. Fail-closed defaults.
+        fun coworkerTaskSubmit(text: String): AgentRosterReply =
+            AgentRosterReply(ok = false, reason = "unavailable")
+
+        fun coworkerTaskProgress(planId: String): AgentRosterReply =
+            AgentRosterReply(ok = false, reason = "unavailable")
+
+        fun coworkerTaskSummary(planId: String): AgentRosterReply =
+            AgentRosterReply(ok = false, reason = "unavailable")
+
+        fun coworkerTaskPause(taskId: String): AgentRosterReply =
+            AgentRosterReply(ok = false, reason = "unavailable")
+
+        fun coworkerTaskResume(taskId: String): AgentRosterReply =
+            AgentRosterReply(ok = false, reason = "unavailable")
+
+        fun coworkerTaskCancel(taskId: String): AgentRosterReply =
             AgentRosterReply(ok = false, reason = "unavailable")
     }
 

@@ -3,9 +3,9 @@
     android:height="24dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Permission/trust icon for permission screens: shield only,
-         no Zozo mascot there (brand directive). White shield with a
-         dark check for dark-theme surfaces. -->
+  <!-- Permission/trust icon for permission screens: shield only,
+  no mascot character there (brand directive). White shield with a
+  dark check for dark-theme surfaces. -->
     <path
         android:fillColor="#FFFFFFFF"
         android:pathData="M54,12 L86,24 V48 C86,70 72,86 54,96 C36,86 22,70 22,48 V24 Z" />

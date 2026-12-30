@@ -185,6 +185,11 @@
     <string name="chat_decline">Deny</string>
     <string name="chat_working">Jumi is working…</string>
     <string name="chat_failed">Sorry, something went wrong. Nothing was changed.</string>
+    <!-- Coworker auto multi-agent progress card (plain words, real state only). -->
+    <string name="coworker_progress_starting">Starting…</string>
+    <string name="coworker_progress_unavailable">Progress is unavailable right now.</string>
+    <string name="coworker_progress_failed">Could not read the task state. Nothing was changed.</string>
+    <string name="coworker_progress_slow">Still working. Open Coworker again to see the latest progress.</string>
     <string name="chat_copied">Copied</string>
     <string name="chat_reply">Reply</string>
     <string name="chat_copy">Copy</string>

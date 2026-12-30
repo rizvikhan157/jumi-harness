@@ -205,7 +205,7 @@ def test_working_indicator_never_sticks_slice107():
 
 def test_header_has_no_corner_search_or_dotmenu_slice107():
     main = _main()
-    header = _segment(main, "val header = LinearLayout(this).apply {", "screenRoot.addView(header)")
+    header = _segment(main, "val header = FrameLayout(this).apply {", "screenRoot.addView(header)")
     # No corner search and no 3-dot control on the chat header.
     assert "chat_details_search" not in header
     assert "⋮" in header

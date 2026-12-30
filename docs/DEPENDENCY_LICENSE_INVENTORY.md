@@ -3954,3 +3954,23 @@ THIRD_PARTY_NOTICES.md unchanged at 353397 bytes, sha256
 `5b5c83bf4427126755d8756a6f1edcd2cde2b079` untouched. Details in
 the Slice 103 section of docs/OPEN_SOURCE_REUSE_AUDIT.md and
 docs/SLICE103_REVIEW_REPORT.md.
+
+---
+
+**Record — Coworker | Codes shell mode bar + Zozo removal + Coworker auto
+multi-agent (2026-12-30).** Base HEAD
+`23c1a4e6a9adfb60659fe81ed03239c1dcf6c959` on
+`feat/jumi-beast-architecture`; main
+`68d56d20962467dc0152f1cf195517dfecd04fec` untouched. No package, wheel,
+AAR or native dependency was added, removed or bumped;
+`THIRD_PARTY_NOTICES.md` unchanged (353397 bytes, sha256
+`cd90868c86a24120fbbae39d1f691c69ba5096c40a848a6c341dc2c142c410a0`,
+root == APK asset). `com.google.android.material:material:1.12.0` stays
+the already-listed direct dependency; it was audited for
+`MaterialButtonToggleGroup` and rejected for the mode pill (see the
+2026-12-30 addendum in `docs/OPEN_SOURCE_REUSE_AUDIT.md`). The segmented
+pill (`shell/JumiModeBarView.kt` + `shell/JumiMode.kt`) and the Coworker
+planner/coordinator (`coworker_auto.py`) are original Jumi code,
+pattern-only. The bundled mascot asset `drawable-nodpi/jumi_logo.png` and
+the `jumi_zozo_cyan` colour token were deleted from the app resources.
+Details: `docs/SHELL_MODE_BAR_AND_COWORKER.md`.

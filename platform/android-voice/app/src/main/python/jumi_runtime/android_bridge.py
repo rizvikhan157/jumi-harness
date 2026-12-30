@@ -136,6 +136,8 @@ from .pocket_runtime.isolated_runner import (
     isolation_report as _pocket_isolation_report,
 )
 from .agent_team import AgentTeamService
+from . import coworker_auto as _coworker_auto_mod
+from .coworker_auto import CoworkerAutoCoordinator
 from .specialist_scope import SpecialistScopeRegistry
 from .iteration_budget import IterationBudget
 from .specialist_executor import SpecialistExecutor, default_orchestrator
@@ -413,6 +415,29 @@ def _agent_team() -> AgentTeamService:
         _AGENT_TEAM = AgentTeamService(_AGENT_ROSTER, max_concurrent=1)
     return _AGENT_TEAM
 
+
+# Coworker auto multi-agent (30 Dec 2026): its own team instances bound
+# to the LIVE roster (same gate, scope book and executor). Kept apart
+# from _AGENT_TEAM so the seated sequential-first default above stays
+# exactly as pinned. Dropped together with the roster below.
+_COWORKER_AUTO: Any = None
+
+
+def _coworker_auto() -> CoworkerAutoCoordinator:
+    global _COWORKER_AUTO
+    if _COWORKER_AUTO is None:
+        _COWORKER_AUTO = CoworkerAutoCoordinator(
+            _AGENT_ROSTER,
+            team_parallel=AgentTeamService(
+                _AGENT_ROSTER,
+                max_concurrent=_coworker_auto_mod.MAX_PARALLEL_AGENTS,
+            ),
+            team_sequential=AgentTeamService(
+                _AGENT_ROSTER, max_concurrent=1
+            ),
+        )
+    return _COWORKER_AUTO
+
 # Slice 81: phone/chat wiring for the slice-74 session-time
 # learning core. One live service per bridge install; store,
 # gateway and owner are read dynamically through getters so
@@ -544,6 +569,7 @@ def _drop_shared_books() -> None:
     global _GROUP_BOOK, _GROUP_BOOK_LEDGER
     global _SNAPSHOT_ENCRYPTED, _GATEWAY_SOURCE
     global _AGENT_ROSTER, _DAILY_LEARNING, _SCOPE_REGISTRY, _AGENT_TEAM
+    global _COWORKER_AUTO
     _MIRRORED_GRANTS.clear()
     _MANUAL_IMPORT_SERVICE.reset()
     # Slice 82: a pending secure request belongs to the books/session
@@ -553,6 +579,7 @@ def _drop_shared_books() -> None:
     _SCOPE_REGISTRY = SpecialistScopeRegistry()
     _AGENT_ROSTER = _new_roster_service()
     _AGENT_TEAM = None
+    _COWORKER_AUTO = None
     _DAILY_LEARNING = _new_daily_learning_service()
     _LEARNING_LAST_RECORDS.clear()
     db = _SHARED_BOOKS_DB
@@ -3099,8 +3126,10 @@ def reset() -> None:
     per-invocation state. `set_model(None)` / `close_storage()` clear them.
     """
     global _CURRENT, _LAST, _DAILY_LEARNING, _AGENT_ROSTER, _SCOPE_REGISTRY
+    global _COWORKER_AUTO
     _CURRENT = None
     _LAST = None
+    _COWORKER_AUTO = None
     _SECURE_INPUT_BOX.reset()
     _PAIRING_SAS_VERIFIED.clear()
     _ACCESSIBILITY_LEASE.release()
@@ -5100,6 +5129,86 @@ def agent_team_merge(plan_id: Any) -> dict[str, Any]:
     return _agent_team_flat(
         bool(result.get("ok")), result.get("reason", ""), plan_id,
         counts=counts, count=result.get("count", 0))
+
+
+# -- Coworker auto multi-agent bridge (30 Dec 2026) -------------------------
+# Flat-scalar, never-raising surfaces for the Coworker mode surface.
+# Every sub-task runs the same seated roster gate with confirmed=False;
+# verified results stay inside Python - only counts and plain-word
+# progress/summary lines cross to Kotlin.
+
+def _coworker_flat(out: Any) -> dict[str, Any]:
+    data = out if isinstance(out, dict) else {}
+    counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
+    flat = _agent_team_flat(
+        bool(data.get("ok")), str(data.get("reason") or ""),
+        plan_id=data.get("plan_id", ""),
+        task_id=data.get("task_id", ""),
+        task_ids=data.get("task_ids") or [],
+        counts=counts,
+        count=data.get("merged", 0),
+    )
+    flat["strategy"] = str(data.get("strategy") or "")
+    flat["agent_count"] = int(data.get("agent_count", 0) or 0)
+    flat["verified_done"] = int(data.get("verified_done", 0) or 0)
+    flat["summary_text"] = str(data.get("summary_text") or "")
+    flat["workspace_text"] = str(data.get("progress_text") or "")
+    return flat
+
+
+def coworker_task_submit(text: Any) -> dict[str, Any]:
+    """Plan one Coworker task; fan out only when the work type needs it.
+
+    reason == "single_agent" means the seated single-agent chat path
+    handles the whole sentence (never spawn a useless agent). Any other
+    refusal (lane_unavailable, failed) falls back to that same path.
+    """
+    try:
+        return _coworker_flat(_coworker_auto().submit(text))
+    except Exception:  # noqa: BLE001 - boundary never raises into Kotlin
+        return _coworker_flat({"ok": False, "reason": "failed"})
+
+
+def coworker_task_progress(plan_id: Any) -> dict[str, Any]:
+    """Compact real progress: working/queued line + one line per task."""
+    try:
+        return _coworker_flat(_coworker_auto().progress(plan_id))
+    except Exception:  # noqa: BLE001
+        return _coworker_flat(
+            {"ok": False, "reason": "failed", "plan_id": plan_id})
+
+
+def coworker_task_summary(plan_id: Any) -> dict[str, Any]:
+    """Consolidated postcondition-verified answer with honest failures."""
+    try:
+        return _coworker_flat(_coworker_auto().summary(plan_id))
+    except Exception:  # noqa: BLE001
+        return _coworker_flat(
+            {"ok": False, "reason": "failed", "plan_id": plan_id})
+
+
+def coworker_task_pause(task_id: Any) -> dict[str, Any]:
+    try:
+        return _coworker_flat(_coworker_auto().pause_task(task_id))
+    except Exception:  # noqa: BLE001
+        return _coworker_flat(
+            {"ok": False, "reason": "failed", "task_id": task_id})
+
+
+def coworker_task_resume(task_id: Any) -> dict[str, Any]:
+    try:
+        return _coworker_flat(_coworker_auto().resume_task(task_id))
+    except Exception:  # noqa: BLE001
+        return _coworker_flat(
+            {"ok": False, "reason": "failed", "task_id": task_id})
+
+
+def coworker_task_cancel(task_id: Any) -> dict[str, Any]:
+    try:
+        return _coworker_flat(_coworker_auto().cancel_task(task_id))
+    except Exception:  # noqa: BLE001
+        return _coworker_flat(
+            {"ok": False, "reason": "failed", "task_id": task_id})
 
 
 # -- slice 81: session-time learning phone wiring (host-invoked only) -------

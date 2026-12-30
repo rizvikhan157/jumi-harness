@@ -6,7 +6,7 @@
     <!-- Adaptive-icon foreground: existing stylized J concept, refined
          into the 66dp safe zone. White J geometry; the lower terminal
          node carries the single subtle violet signature accent.
-         No Zozo in the launcher icon (J only, per brand directive). -->
+         No mascot character in the launcher icon (J only, per brand directive). -->
     <path
         android:fillColor="#00000000"
         android:pathData="M42,32h26v28a18,18 0 0 1 -18,18h-8"

@@ -14653,3 +14653,33 @@ bounded reflection count of 3 with honest stop codes; checkpoint
 tuple/parent resume semantics over the existing persisted JSON task store.
 No new pin/attribution/SBOM obligation attaches to shipped code beyond the
 already-bundled AndroidX Core dependency.
+
+---
+
+## Addendum — Coworker | Codes shell mode bar, Zozo removal, Coworker auto multi-agent (2026-12-30)
+
+**Base:** `feat/jumi-beast-architecture` at
+`23c1a4e6a9adfb60659fe81ed03239c1dcf6c959`. **No code was vendored, copied
+or linked in this addendum.** No dependency changed:
+`com.google.android.material:material:1.12.0` (already a direct dependency
+and already listed in `THIRD_PARTY_NOTICES.md` /
+`docs/DEPENDENCY_LICENSE_INVENTORY.md`) was audited for its
+`MaterialButtonToggleGroup` and rejected for the mode pill. Full record:
+`docs/SHELL_MODE_BAR_AND_COWORKER.md`.
+
+| Source | Canonical repo | Pinned commit | License at pinned SHA | Verdict | Phone-fit / separable component? |
+| --- | --- | --- | --- | --- | --- |
+| Material Components for Android `MaterialButtonToggleGroup` (1.12.0 tag) | https://github.com/material-components/material-components-android | `88acfcdb63281714d64e863d2e7da3b53b8da9ce` | Apache-2.0 (`LICENSE` blob sha `d6456956…`) | rejected for the mode pill | No — 862-line Java class (`lib/java/com/google/android/material/button/MaterialButtonToggleGroup.java`, 31.4 KB) drawing connected M3 outlined buttons; not a grey track with a darker pill and it carries its own stroke/inset/ripple/shape machinery; off-device seat tests compile pure JVM without the Material AAR |
+| AndroidX Compose Material3 `SingleChoiceSegmentedButtonRow` / `SegmentedButton` | https://github.com/androidx/androidx | `c1c49a8a7d4d93d7472353c65db6fabd8e00335d` | Apache-2.0 (`LICENSE.txt` blob sha `e454a525…`) | rejected for the mode pill | No — `SegmentedButton.kt` (38.6 KB) is `@Composable` only; a classic-View app would drag in the Compose runtime + interop |
+| alanvan0502/segmented-control-group | https://github.com/alanvan0502/segmented-control-group | `21128094e600aae4eee8fa8c895b22e50e8b10f9` | MIT (`LICENSE` blob sha `03980167…`) | rejected | No — unmaintained 2020 library (`SegmentedControlGroup.kt` 327 lines, `SegmentedControlButton.kt`, custom `scg_*` XML attrs); would add a new dependency |
+| Bryanx/themed-toggle-button-group | https://github.com/Bryanx/themed-toggle-button-group | `f1be24009312cab8cce3d8c7824a497b2b562c93` | MIT (`LICENSE` blob sha `0f6324e0…`) | rejected | No — Flexbox-based toggle group (`ThemedButton.kt` 14.7 KB + four helper files); needs a new dependency plus `com.google.android.flexbox:flexbox:3.0.0` |
+
+Patterns taken (reimplemented in Jumi's own code, not copied): a
+two-segment single-choice pill on a grey track with a darker selected
+pill, 48dp touch targets, screen-reader selected state, a 150–250ms
+selected transition skipped under reduced motion, and remembering the
+last choice per device. v0 by Vercel was a look-and-feel reference only.
+The zero-mascot UI cleanup and the Coworker auto multi-agent
+planner/coordinator (`jumi_runtime/coworker_auto.py`) added no
+third-party code and no dependency — the planner is original stdlib
+Python over the seated roster, team and permission gate.

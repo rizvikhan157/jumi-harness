@@ -139,6 +139,10 @@ MAX_DELEGATION_HOPS = 4
 
 ROLES = ("voice", "memory", "file", "photo", "browser", "chat")
 
+# Same ceiling the multi-agent team uses (agent_team._MAX_CONCURRENT_CEILING):
+# a host wiring call can never raise specialist parallelism above this.
+_MAX_CONCURRENT_CEILING = 4
+
 TASK_CATALOG: dict[str, tuple[str, ...]] = {
     "voice": ("listen", "speak"),
     "memory": ("remember", "recall", "forget"),
@@ -496,6 +500,25 @@ class AgentRosterService:
 
     def list_agents(self) -> list[dict[str, Any]]:
         return [self._public(a) for a in self._agents.values()]
+
+    def set_concurrency_limit(self, limit: Any) -> dict[str, Any]:
+        """Raise/lower the in-flight specialist limit (host wiring only).
+
+        The constructor default stays 1. Only an explicit host call
+        (the Coworker auto coordinator, bounded to the existing team
+        ceiling) moves it, and it is put back to 1 when no parallel
+        plan is in flight. Clamped to 1.._MAX_CONCURRENT_CEILING.
+        """
+        try:
+            wanted = int(limit)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "bad_limit"}
+        if isinstance(limit, bool):
+            return {"ok": False, "reason": "bad_limit"}
+        bounded = max(1, min(_MAX_CONCURRENT_CEILING, wanted))
+        self._max_concurrent = bounded
+        self._record("set_concurrency_limit", "updated", "ok")
+        return {"ok": True, "reason": "ok", "max_concurrent": bounded}
 
     def status_dict(self) -> dict[str, Any]:
         agents = list(self._agents.values())

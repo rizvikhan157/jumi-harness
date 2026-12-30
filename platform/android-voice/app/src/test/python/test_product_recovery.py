@@ -90,7 +90,11 @@ def test_directive_colour_tokens():
     assert colors["jumi_surface_raised"] == "#FF1C1C1E"
     assert colors["jumi_composer_surface"] == "#FF1C1C1E"
     assert colors["ic_launcher_background"] == "#FF050505"
-    assert colors["jumi_zozo_cyan"] == "#FF22D3EE"
+    # Zozo removed from the UI (30 Dec 2026): no mascot token remains,
+    # the mode pill has its own grey track / darker pill tokens.
+    assert "jumi_zozo_cyan" not in colors
+    assert colors["jumi_mode_track"] == "#FF33333A"
+    assert colors["jumi_mode_selected"] == "#FF101014"
     assert colors["jumi_text"] == "#FFFFFFFF"
     assert colors["jumi_text_secondary"] == "#FFA1A1AA"
     assert colors["jumi_accent"] == "#FF8B5CF6"
@@ -203,19 +207,23 @@ def test_attach_menu_real_or_honestly_unavailable():
     assert ".handle(" not in menu
 
 
-def test_header_zozo_circle_and_menu():
+def test_header_no_mascot_and_menu():
     main = _main()
     header = _segment(
         main,
-        "val header = LinearLayout(this).apply {",
+        "val header = FrameLayout(this).apply {",
         "screenRoot.addView(header)",
     )
-    assert "R.drawable.jumi_logo" in header
-    assert "ViewOutlineProvider.BACKGROUND" in header
-    assert "clipToOutline = true" in header
+    # Zozo removed from the UI (30 Dec 2026): the shell top bar has no
+    # mascot image; the existing round menu button, the centred
+    # Coworker | Codes pill and the existing trust pill stay.
+    assert "R.drawable.jumi_logo" not in header
+    assert "ImageView" not in header
     assert chr(0x22ee) in header
     assert "R.string.chat_menu_desc" in header
     assert "setOnClickListener { showDetails() }" in header
+    assert "modeBar = JumiModeBarView(this, currentMode)" in header
+    assert "setOnClickListener { showPrivacyPulse() }" in header
 
 
 def test_first_launch_setup_persisted_no_bypass():

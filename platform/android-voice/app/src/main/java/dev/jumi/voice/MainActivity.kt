@@ -21,6 +21,7 @@ import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -30,6 +31,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import dev.jumi.voice.shell.CoworkerProgress
+import dev.jumi.voice.shell.JumiMode
+import dev.jumi.voice.shell.JumiModeBarView
+import dev.jumi.voice.shell.JumiShell
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -129,6 +134,17 @@ class MainActivity : AppCompatActivity() {
     // Product Recovery: honest runtime status shown in the header.
     private lateinit var headerSubtitleText: TextView
     private lateinit var privacyPulse: Button
+    // Coworker | Codes shell (30 Dec 2026): this screen is the Coworker
+    // surface; the pill switches to the Codes surface (Pocket Runtime).
+    private var currentMode: JumiMode = JumiMode.DEFAULT
+    private var modeBar: JumiModeBarView? = null
+    // Coworker auto multi-agent progress card (real runtime state only).
+    private var coworkerPlanId: String = ""
+    private var coworkerTaskIds: List<String> = emptyList()
+    private var coworkerProgressBody: TextView? = null
+    private var coworkerPauseButton: Button? = null
+    private var coworkerResumeButton: Button? = null
+    private var coworkerStopButton: Button? = null
     private lateinit var homeReadySubtitle: TextView
     // Slice 71: manual-import controls (details panel only).
     private lateinit var importPasteInput: EditText
@@ -318,6 +334,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Last mode choice remembered per device (Coworker first launch).
+        currentMode = JumiModeBarView.savedMode(this)
+        val reopenCodesOnLaunch = JumiShell.launchCodesOnStart(currentMode)
         prefs = JumiPrefs(this)
         // Slice 105: re-arm the daily learning alarm if the owner
         // already turned it on in a previous session.
@@ -510,7 +529,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 8, 0, 4)
             setTextColor(ContextCompat.getColor(context, R.color.jumi_accent))
             // Brand directive: permission surfaces carry the shield
-            // trust icon, never the Zozo companion.
+            // trust icon, never a mascot character.
             setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_shield_jumi, 0, 0, 0)
             setCompoundDrawablePadding(dp(8))
         }
@@ -644,7 +663,7 @@ class MainActivity : AppCompatActivity() {
         // above unchanged) now lives below the chat inside ONE scroll,
         // so the first screen is a minimal black chat: small header,
         // bubbles/cards, and a pinned pill composer. Inspiration only -
-        // Jumi UI logo: owner-supplied Zozo crop (slice 66 refinement); no other brand assets copied.
+        // No mascot image in the UI; wordmark text only (see brandRow below).
         TouchFeel.configureTree(root)
         chatColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -663,81 +682,69 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ContextCompat.getColor(context, R.color.jumi_background))
         }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val padH = dp(20)
-            setPadding(padH, dp(14), padH, dp(10))
+        // Coworker | Codes shell top bar (30 Dec 2026): existing round
+        // menu button on the left, centred segmented pill in the middle,
+        // existing trust pill on the right. No mascot anywhere: the
+        // wordmark row below is plain text only.
+        val header = FrameLayout(this).apply {
+            minimumHeight = dp(56)
+            val padH = dp(10)
+            setPadding(padH, dp(6), padH, dp(4))
+            setBackgroundColor(ContextCompat.getColor(context, R.color.jumi_background))
         }
-        // Slice 66 logo refinement: owner-selected tight crop of
-        // the winking Zozo from his brand sheet (right-side box
-        // only) as the small UI logo/avatar; "Jumi" text stays
-        // beside it. Small-size use only, no redrawn lookalike.
-        val mark = ImageView(this).apply {
-            setImageResource(R.drawable.jumi_logo)
-            contentDescription = getString(R.string.app_name)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = ovalBackground(R.color.jumi_surface_raised, null)
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-        }
-        val headerTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.marginStart = dp(12)
-            layoutParams = lp
-        }
-        val headerTitle = TextView(this).apply {
-            text = getString(R.string.app_name)
-            textSize = 18f
-            paint.isFakeBoldText = true
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
-        }
-        headerSubtitleText = TextView(this).apply {
-            text = getString(R.string.chat_header_loading)
-            textSize = 12f
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
-        }
-        headerTexts.addView(headerTitle)
-        headerTexts.addView(headerSubtitleText)
-        header.addView(mark)
-        header.addView(headerTexts)
-        // Slice 68: Privacy Pulse - trust signal, real values only.
-        privacyPulse = Button(this).apply {
-            text = getString(R.string.privacy_pulse_loading)
-            contentDescription = getString(R.string.privacy_pulse_detail_header)
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_local_cyan))
-            background = pillBackground(
-                R.color.jumi_surface_raised, R.color.jumi_border, 16
-            )
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.marginStart = dp(8)
-            layoutParams = lp
-            setOnClickListener { showPrivacyPulse() }
-        }
-        header.addView(privacyPulse)
         val headerMenuButton = Button(this).apply {
             text = "⋮"
             contentDescription = getString(R.string.chat_menu_desc)
             textSize = 20f
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
             background = ovalBackground(R.color.jumi_surface_raised, R.color.jumi_border)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = dp(8)
+            layoutParams = FrameLayout.LayoutParams(dp(48), dp(48)).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
             setOnClickListener { showDetails() }
         }
+        modeBar = JumiModeBarView(this, currentMode) { mode ->
+            onModeSelectedFromBar(mode)
+        }
+        val modeSlot = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            addView(
+                modeBar?.root,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        // Slice 68: Privacy Pulse - trust signal, real values only.
+        privacyPulse = Button(this).apply {
+            text = getString(R.string.privacy_pulse_loading)
+            contentDescription = getString(R.string.privacy_pulse_detail_header)
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_local_cyan))
+            textSize = 12f
+            background = pillBackground(
+                R.color.jumi_surface_raised, R.color.jumi_border, 16
+            )
+            val padH2 = dp(10)
+            val padV2 = dp(6)
+            setPadding(padH2, padV2, padH2, padV2)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            }
+            setOnClickListener { showPrivacyPulse() }
+        }
         header.addView(headerMenuButton)
-        // Slice 67: tap the header/logo for the details surface.
+        header.addView(modeSlot)
+        header.addView(privacyPulse)
+        // Slice 67: tap the bar for the details surface.
         header.setOnClickListener { showDetails() }
-        mark.setOnClickListener { showDetails() }
         detailsPanel = buildDetailsPanel()
         // Product Recovery: the Home section and the root control
         // panel live inside Details now, never on the clean chat.
@@ -748,6 +755,33 @@ class MainActivity : AppCompatActivity() {
         }
         detailsPanel.visibility = View.GONE
         screenRoot.addView(header)
+        // Plain Jumi wordmark + honest runtime state (no mascot image).
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val padH = dp(20)
+            setPadding(padH, 0, padH, dp(2))
+        }
+        val wordmark = TextView(this).apply {
+            text = getString(R.string.app_name)
+            textSize = 14f
+            paint.isFakeBoldText = true
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+        }
+        headerSubtitleText = TextView(this).apply {
+            text = getString(R.string.chat_header_loading)
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.marginStart = dp(8)
+            layoutParams = lp
+        }
+        brandRow.addView(wordmark)
+        brandRow.addView(headerSubtitleText)
+        screenRoot.addView(brandRow)
         screenRoot.addView(
             detailsPanel,
             LinearLayout.LayoutParams(
@@ -979,6 +1013,21 @@ class MainActivity : AppCompatActivity() {
         if (intent?.getBooleanExtra(EXTRA_START_SESSION, false) == true) {
             onTestVoice()
         }
+        // Remembered mode: if the last choice was Codes, reopen it.
+        if (reopenCodesOnLaunch) {
+            screenRoot.post { onModeSelectedFromBar(JumiMode.CODES) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // This screen is the Coworker surface: keep the pill and the
+        // remembered choice in sync (e.g. returning with Back from Codes).
+        if (JumiModeBarView.savedMode(this) != JumiMode.COWORKER) {
+            JumiModeBarView.remember(this, JumiMode.COWORKER)
+        }
+        currentMode = JumiMode.COWORKER
+        modeBar?.show(JumiMode.COWORKER)
     }
 
     private fun maybeRequestNotificationPermission() {
@@ -1184,7 +1233,30 @@ class MainActivity : AppCompatActivity() {
     private fun onOpenPocketRuntime() {
         startActivity(
             Intent(this, dev.jumi.voice.pocketruntime.PocketRuntimeActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         )
+    }
+
+    // Coworker | Codes shell (30 Dec 2026): the segmented pill selects
+    // the mode. Codes reuses the existing Pocket Runtime instance when it
+    // is already in the task (REORDER_TO_FRONT), so switching modes never
+    // cancels, loses or duplicates work in the other mode.
+    private fun onModeSelectedFromBar(mode: JumiMode) {
+        if (!JumiShell.changesMode(currentMode, mode)) return
+        currentMode = mode
+        JumiModeBarView.remember(this, mode)
+        if (mode == JumiMode.CODES) {
+            openCodesMode()
+        }
+    }
+
+    private fun openCodesMode() {
+        startActivity(
+            Intent(this, dev.jumi.voice.pocketruntime.PocketRuntimeActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        )
+        @Suppress("DEPRECATION")
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
     /** Opens the Live View / workspaces screen (host wiring). */
@@ -3967,6 +4039,23 @@ class MainActivity : AppCompatActivity() {
         showWorkingIndicator()
         Thread {
             try {
+                // Coworker auto multi-agent: the system decides how many
+                // agents this task needs from the work type. A single
+                // task, or a lane that is unavailable/disabled, falls
+                // through to the seated single-agent chat path below.
+                val plan = if (currentMode == JumiMode.COWORKER) {
+                    try {
+                        agentRosterTransport()?.coworkerTaskSubmit(text)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else null
+                if (plan != null && plan.ok && plan.planId.isNotBlank() &&
+                    CoworkerProgress.usesTeam(plan.strategy)
+                ) {
+                    runOnUiThread { startCoworkerTeamProgress(plan) }
+                    return@Thread
+                }
                 // Foreground UI typing: the device is unlocked here; the
                 // runtime still owns every permission/execution gate.
                 val result = chatBridgeOrNull().handle(text, false)
@@ -4055,7 +4144,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
             setTextIsSelectable(true)
             // Brand directive: permission approval carries the
-            // shield trust icon, never the Zozo companion.
+            // shield trust icon, never a mascot character.
             setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_shield_jumi, 0, 0, 0)
             setCompoundDrawablePadding(dp(8))
         }
@@ -4374,6 +4463,207 @@ class MainActivity : AppCompatActivity() {
         val view = workingIndicatorView ?: return
         if (::chatColumn.isInitialized) chatColumn.removeView(view)
         workingIndicatorView = null
+    }
+
+    // -- Coworker auto multi-agent progress card (30 Dec 2026) ---------------
+    // Shows only real runtime state: how many agents are actually
+    // working, each agent's current step, and the existing pause /
+    // stop / resume controls. Results merge into one verified summary
+    // with honest failures; nothing here fakes progress or success.
+
+    private fun startCoworkerTeamProgress(plan: JumiCoreBridge.AgentRosterReply) {
+        hideWorkingIndicator()
+        if (!::chatColumn.isInitialized) return
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillBackground(R.color.jumi_surface_raised, R.color.jumi_border, 20)
+            val padH = dp(16)
+            setPadding(padH, dp(12), padH, dp(12))
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(4)
+            lp.bottomMargin = dp(4)
+            layoutParams = lp
+        }
+        val title = TextView(this).apply {
+            text = CoworkerProgress.headline(plan.strategy, plan.agentCount)
+            textSize = 15f
+            paint.isFakeBoldText = true
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+        }
+        val body = TextView(this).apply {
+            text = getString(R.string.coworker_progress_starting)
+            textSize = 13f
+            setLineSpacing(0f, 1.2f)
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text_secondary))
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(4)
+            layoutParams = lp
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(8)
+            layoutParams = lp
+        }
+        val pauseButton = Button(this).apply {
+            text = CoworkerProgress.pauseLabel(1, 0)
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            background = pillBackground(R.color.jumi_composer_surface, R.color.jumi_border, 16)
+            setOnClickListener { controlCoworkerTasks("pause") }
+        }
+        val resumeButton = Button(this).apply {
+            text = CoworkerProgress.resumeLabel(0)
+            textSize = 13f
+            isEnabled = false
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            background = pillBackground(R.color.jumi_composer_surface, R.color.jumi_border, 16)
+            setOnClickListener { controlCoworkerTasks("resume") }
+        }
+        val stopButton = Button(this).apply {
+            text = CoworkerProgress.stopLabel()
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            background = pillBackground(R.color.jumi_composer_surface, R.color.jumi_border, 16)
+            setOnClickListener { controlCoworkerTasks("cancel") }
+        }
+        for (button in listOf(pauseButton, resumeButton, stopButton)) {
+            button.layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginEnd = dp(6) }
+            buttons.addView(button)
+        }
+        row.addView(title)
+        row.addView(body)
+        row.addView(buttons)
+        coworkerPlanId = plan.planId
+        coworkerTaskIds = plan.taskIds.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        coworkerProgressBody = body
+        coworkerPauseButton = pauseButton
+        coworkerResumeButton = resumeButton
+        coworkerStopButton = stopButton
+        chatColumn.addView(row)
+        scrollChatToBottom()
+        pollCoworkerProgress(plan.planId)
+    }
+
+    private fun setCoworkerControls(queued: Int, running: Int, paused: Int, finished: Boolean) {
+        coworkerPauseButton?.let {
+            it.text = CoworkerProgress.pauseLabel(queued, running)
+            it.isEnabled = !finished && (queued + running) > 0
+        }
+        coworkerResumeButton?.let {
+            it.text = CoworkerProgress.resumeLabel(paused)
+            it.isEnabled = !finished && paused > 0
+        }
+        coworkerStopButton?.isEnabled = !finished && (queued + running + paused) > 0
+    }
+
+    private fun renderCoworkerProgress(progress: JumiCoreBridge.AgentRosterReply) {
+        coworkerProgressBody?.text = progress.workspaceText.ifBlank {
+            CoworkerProgress.agentsWorkingLabel(progress.running)
+        }
+        setCoworkerControls(
+            queued = progress.queued,
+            running = progress.running,
+            paused = progress.paused,
+            finished = CoworkerProgress.isFinished(progress.queued, progress.running, progress.paused)
+        )
+    }
+
+    private fun renderCoworkerSummary(summary: JumiCoreBridge.AgentRosterReply) {
+        val text = summary.summaryText.trim()
+        coworkerProgressBody?.text = text.ifBlank { getString(R.string.coworker_progress_unavailable) }
+        setCoworkerControls(0, 0, 0, finished = true)
+        scrollChatToBottom()
+        if (summary.ok && summary.verifiedDone > 0 && summary.failed == 0 && summary.cancelled == 0) {
+            lastUserChatMessageId?.let { setAutoReaction(it, "👍") }
+        }
+    }
+
+    private fun controlCoworkerTasks(action: String) {
+        val ids = coworkerTaskIds
+        if (ids.isEmpty()) return
+        Thread {
+            try {
+                val transport = agentRosterTransport() ?: return@Thread
+                for (taskId in ids) {
+                    when (action) {
+                        "pause" -> transport.coworkerTaskPause(taskId)
+                        "resume" -> transport.coworkerTaskResume(taskId)
+                        "cancel" -> transport.coworkerTaskCancel(taskId)
+                    }
+                }
+            } catch (_: Throwable) {
+                runOnUiThread {
+                    coworkerProgressBody?.text = getString(R.string.coworker_progress_failed)
+                }
+            }
+        }.start()
+    }
+
+    private fun pollCoworkerProgress(planId: String) {
+        Thread {
+            try {
+                val transport = agentRosterTransport()
+                if (transport == null) {
+                    runOnUiThread {
+                        if (coworkerPlanId == planId) {
+                            coworkerProgressBody?.text = getString(R.string.coworker_progress_unavailable)
+                            setCoworkerControls(0, 0, 0, finished = true)
+                        }
+                    }
+                    return@Thread
+                }
+                var polls = 0
+                while (polls < 1200) {
+                    polls++
+                    val progress = transport.coworkerTaskProgress(planId)
+                    if (!progress.ok) {
+                        runOnUiThread {
+                            if (coworkerPlanId == planId) {
+                                coworkerProgressBody?.text = getString(R.string.coworker_progress_unavailable)
+                                setCoworkerControls(0, 0, 0, finished = true)
+                            }
+                        }
+                        return@Thread
+                    }
+                    runOnUiThread {
+                        if (coworkerPlanId == planId) renderCoworkerProgress(progress)
+                    }
+                    if (CoworkerProgress.isFinished(progress.queued, progress.running, progress.paused)) {
+                        val summary = transport.coworkerTaskSummary(planId)
+                        runOnUiThread {
+                            if (coworkerPlanId == planId) renderCoworkerSummary(summary)
+                        }
+                        return@Thread
+                    }
+                    Thread.sleep(700)
+                }
+                runOnUiThread {
+                    if (coworkerPlanId == planId) {
+                        coworkerProgressBody?.text = getString(R.string.coworker_progress_slow)
+                    }
+                }
+            } catch (_: Throwable) {
+                runOnUiThread {
+                    if (coworkerPlanId == planId) {
+                        coworkerProgressBody?.text = getString(R.string.coworker_progress_failed)
+                        setCoworkerControls(0, 0, 0, finished = true)
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun updateReactionChip(messageId: Int) {
@@ -4910,8 +5200,9 @@ class MainActivity : AppCompatActivity() {
             text = getString(R.string.chat_details_back)
             setOnClickListener { hideDetails() }
         }
+        // No mascot in the details surface: existing J brand mark only.
         val logo = ImageView(this).apply {
-            setImageResource(R.drawable.jumi_logo)
+            setImageResource(R.drawable.ic_launcher_foreground)
             contentDescription = getString(R.string.app_name)
             scaleType = ImageView.ScaleType.FIT_CENTER
             val lp = LinearLayout.LayoutParams(dp(56), dp(56))

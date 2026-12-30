@@ -216,6 +216,22 @@ jobs:
             -include-runtime -d /tmp/pocket_completion_seat.jar 2>&1 | tee /tmp/pocket_completion.log
           java -jar /tmp/pocket_completion_seat.jar 2>&1 | tee -a /tmp/pocket_completion.log
 
+      # Coworker | Codes shell mode bar seat (30 Dec 2026): pure-JVM checks
+      # of the mode model (Coworker default first launch, remembered choice,
+      # switching preserves both modes' task state with no loss / duplication
+      # / cancel), Coworker progress wording, and source contracts pinning
+      # the segmented pill, the real mode paths, the auto multi-agent wiring
+      # and zero Zozo on user-visible surfaces.
+      - name: Shell mode bar + Coworker auto seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/shell/JumiMode.kt \
+            app/src/main/java/dev/jumi/voice/shell/CoworkerProgress.kt \
+            app/src/test/java/dev/jumi/voice/ShellModeBarSeatTest.kt \
+            -include-runtime -d /tmp/shell_mode_bar_seat.jar 2>&1 | tee /tmp/shell_mode_bar.log
+          java -jar /tmp/shell_mode_bar_seat.jar 2>&1 | tee -a /tmp/shell_mode_bar.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness

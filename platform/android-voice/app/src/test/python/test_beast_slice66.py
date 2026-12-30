@@ -123,7 +123,7 @@ def test_chat_first_shell_slice66():
         "chatColumn", "chatScroll", "chatInput", "chat_welcome",
         "chat_header_subtitle", "chat_hint", "chat_send",
         "pillBackground(", "ovalBackground(",
-        "R.drawable.jumi_logo", "ImageView",
+        "JumiModeBarView(this, currentMode)",
         "setContentView(screenRoot)",
         "TouchFeel.configureTree(screenRoot)",
         "TouchFeel.configureScroll(contentScroll)",
@@ -251,18 +251,16 @@ def test_no_copied_brand_assets_slice66():
     for label, text in (("Main", main), ("Shared", shared)):
         assert "A1632553" not in text and "A1632554" not in text, label
         assert "wabi" not in text.lower(), label
-    # Slice 66 logo refinement: owner-selected right-box winking
-    # Zozo crop ships as the small UI logo only (176x194 PNG since
-    # the slice-67 interior recrop; the slice-66 border crop is gone), in
-    # both hosts' headers; the ellipse J text mark is replaced.
-    assert "R.drawable.jumi_logo" in main
-    assert "R.drawable.jumi_logo" in shared
+    # Zozo removed from the UI (30 Dec 2026): the mascot logo asset is
+    # gone, no host loads it, and the UI uses plain Jumi wordmark text
+    # plus the existing J brand mark only.
+    assert "R.drawable.jumi_logo" not in main
+    assert "R.drawable.jumi_logo" not in shared
+    assert "jumi_logo" not in main.lower()
+    assert "jumi_logo" not in shared.lower()
     assert 'setOnClickListener { onTestVoice() }' in main
-    logo = _res() / "drawable-nodpi/jumi_logo.png"
-    data = logo.read_bytes()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n"
-    assert struct.unpack(">II", data[16:24]) == (176, 194)
-    assert len(data) > 10000
+    assert "R.drawable.ic_launcher_foreground" in shared
+    assert not (_res() / "drawable-nodpi/jumi_logo.png").exists()
 
 
 def test_audit_and_inventory_slice66_records():
