@@ -4079,3 +4079,16 @@ existing pinned TinyASR pack/VAD sizes and SHA-256 (bn 35,834,382 /
 peak inputs (40,115,488 / 38,257,705 / 42,916,681 / 2,204,103) are reused
 unchanged - only the manual download step is replaced by the auto manager.
 Details: `docs/VOICE_ENTRY_AND_TINYASR.md`.
+
+---
+
+**Record — Cursor-level pocket code jobs (2026-12-30).** Base HEAD
+`0f06100da458b32aed040d788b58e2b297d26261` on
+`feat/jumi-beast-architecture`; main
+`68d56d20962467dc0152f1cf195517dfecd04fec` untouched. New Jumi-original
+modules only (`pocket_runtime/capability_routing.py`, `dynamic_preview.py`,
+`ci_hookup.py`, `refactor.py`) reusing seated Jumi code (index, hunks, undo,
+egress, sandbox runner, secretfree, notify). No package, wheel, crate, AAR or
+native dependency was added; THIRD_PARTY_NOTICES.md and the SBOM are
+unchanged. No live model/API key used; Web Design Reviewer stays deferred.
+Details: `docs/CURSOR_LEVEL_TASKS.md`.
