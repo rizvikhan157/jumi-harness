@@ -539,6 +539,16 @@
     <string name="flex_status_saved_active">Saved. Jumi Flex is active.</string>
     <string name="flex_status_save_failed">Could not activate Jumi Flex:</string>
     <string name="flex_status_key_removed">Key removed from custody</string>
+    <string name="flex_key_show">Show key</string>
+    <string name="flex_key_hide">Hide key</string>
+    <string name="flex_key_toggle_desc">Show or hide the API key field</string>
+    <string name="flex_error_model_required">Model name is required</string>
+    <string name="flex_error_model_chars">Use letters, numbers, dot, underscore, colon, slash or dash only</string>
+    <string name="flex_error_base_url">Enter a public HTTPS base URL (no private or loopback host)</string>
+    <string name="flex_remove_key_title">Remove saved key?</string>
+    <string name="flex_remove_key_message">The API key will be deleted from Android Keystore custody. Jumi Flex will need a key again to call the API.</string>
+    <string name="flex_remove_key_confirm">Remove key</string>
+    <string name="flex_loading">Working...</string>
     <string name="reach_toggle_label">Reach: %1$s</string>
     <string name="reach_toggle_on">On</string>
     <string name="reach_toggle_off">Off</string>

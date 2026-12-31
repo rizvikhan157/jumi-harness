@@ -46,6 +46,11 @@ class JumiPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_REACH_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_REACH_ENABLED, value).apply()
 
+    /** Composer draft text; survives backgrounding/rotation, cleared on send. */
+    var chatDraft: String
+        get() = prefs.getString(KEY_CHAT_DRAFT, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CHAT_DRAFT, value).apply()
+
     private companion object {
         const val KEY_ENABLED = "always_ready_enabled"
         const val KEY_PAUSED = "microphone_paused"
@@ -53,5 +58,6 @@ class JumiPrefs(context: Context) {
         const val KEY_LANG = "response_language"
         const val KEY_SETUP_DONE = "setup_completed"
         const val KEY_REACH_ENABLED = "reach_enabled"
+        const val KEY_CHAT_DRAFT = "chat_draft"
     }
 }

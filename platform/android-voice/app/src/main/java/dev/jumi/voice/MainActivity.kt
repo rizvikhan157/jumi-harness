@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import android.graphics.drawable.GradientDrawable
 import android.provider.ContactsContract
@@ -248,6 +249,8 @@ class MainActivity : AppCompatActivity() {
     private var learningPreviewId: String = ""
     private var learningDestination: String = ""
     private lateinit var composerBar: LinearLayout
+    @Volatile private var chatTurnInFlight = false
+    private var lastChatSendAt = 0L
     private lateinit var modelPillButton: Button
     private lateinit var flexSetupButton: Button
     private lateinit var reachToggleButton: Button
@@ -1000,6 +1003,7 @@ class MainActivity : AppCompatActivity() {
             lp.marginStart = dp(10)
             lp.marginEnd = dp(10)
             layoutParams = lp
+            if (prefs.chatDraft.isNotBlank()) setText(prefs.chatDraft)
         }
         val micButton = Button(this).apply {
             text = "🎤"
@@ -1227,8 +1231,27 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, reachToggleMenuLabel(), Toast.LENGTH_SHORT).show()
     }
 
+    private fun hideSoftKeyboard() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            val focus = currentFocus
+            if (imm != null && focus != null) {
+                imm.hideSoftInputFromWindow(focus.windowToken, 0)
+            }
+            if (::chatInput.isInitialized) chatInput.clearFocus()
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Draft text survives backgrounding / rotation; cleared only on send.
+        if (::chatInput.isInitialized) prefs.chatDraft = chatInput.text.toString()
+    }
+
     private fun showAttachMenu(anchor: View) {
         // Contextual + menu. Reach is Coworker-only; Codes keeps its own tools.
+        hideSoftKeyboard()
         val coworker = currentMode == JumiMode.COWORKER
         val labels = mutableListOf<String>()
         if (coworker) labels.add(reachToggleMenuLabel())
@@ -4096,6 +4119,12 @@ class MainActivity : AppCompatActivity() {
     private fun sendChat() {
         val text = chatInput.text.toString().trim()
         if (text.isEmpty()) return
+        // Debounce double-tap / double-send: one turn in flight at a time.
+        val now = SystemClock.elapsedRealtime()
+        if (chatTurnInFlight || now - lastChatSendAt < 400L) return
+        chatTurnInFlight = true
+        lastChatSendAt = now
+        prefs.chatDraft = ""
         chatInput.text.clear()
         val userMessageId = addChatBubble(text, mine = true)
         if (userMessageId > 0) lastUserChatMessageId = userMessageId
@@ -4128,6 +4157,7 @@ class MainActivity : AppCompatActivity() {
                 // Slice 107: bridge creation failure must never leave
                 // the working indicator spinning with no reply.
                 runOnUiThread {
+                    chatTurnInFlight = false
                     hideWorkingIndicator()
                     addChatBubble(getString(R.string.chat_failed))
                 }
@@ -4159,6 +4189,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderChatResult(result: JumiCoreBridge.Result) {
+        chatTurnInFlight = false
         hideWorkingIndicator()
         refreshSecureInputSheet()
         when (result) {
@@ -4449,15 +4480,17 @@ class MainActivity : AppCompatActivity() {
     private fun scrollChatToBottom() {
         if (!::chatScroll.isInitialized) return
         chatScroll.post {
+            // Stick to the bottom only when the reader was already near it;
+            // reading older messages is never yanked away by a new bubble.
+            val child = chatScroll.getChildAt(0) ?: return@post
+            val slack = child.height - (chatScroll.scrollY + chatScroll.height)
+            if (child.height > chatScroll.height && slack > dp(160)) return@post
             if (TouchFeel.reducedMotion(this)) {
                 chatScroll.fullScroll(View.FOCUS_DOWN)
+            } else if (child.height > 0) {
+                chatScroll.smoothScrollTo(0, child.height)
             } else {
-                val child = chatScroll.getChildAt(0)
-                if (child != null && child.height > 0) {
-                    chatScroll.smoothScrollTo(0, child.height)
-                } else {
-                    chatScroll.fullScroll(View.FOCUS_DOWN)
-                }
+                chatScroll.fullScroll(View.FOCUS_DOWN)
             }
         }
     }
@@ -4536,6 +4569,7 @@ class MainActivity : AppCompatActivity() {
     // with honest failures; nothing here fakes progress or success.
 
     private fun startCoworkerTeamProgress(plan: JumiCoreBridge.AgentRosterReply) {
+        chatTurnInFlight = false
         hideWorkingIndicator()
         if (!::chatColumn.isInitialized) return
         val row = LinearLayout(this).apply {

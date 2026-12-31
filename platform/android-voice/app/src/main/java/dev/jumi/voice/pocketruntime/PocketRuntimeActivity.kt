@@ -25,6 +25,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -968,6 +969,11 @@ class PocketRuntimeActivity : Activity() {
                 undoBtn.text = if (entry.status == "undone") "Undone" else "Undo"
                 undoBtn.isAllCaps = false
                 undoBtn.isEnabled = PocketHunkReview.canUndo(entry.status, entry.undoId.isNotBlank())
+                undoBtn.contentDescription = if (undoBtn.isEnabled) {
+                    "Undo applied change: ${entry.taskLabel.ifBlank { "task" }}"
+                } else {
+                    "Undo unavailable for this change"
+                }
                 undoBtn.setOnClickListener { confirmUndo(entry) }
                 row.addView(label)
                 row.addView(undoBtn)
@@ -1004,8 +1010,16 @@ class PocketRuntimeActivity : Activity() {
                     if (!reply.ok) {
                         undoHistoryText.text =
                             "Undo blocked: ${reply.reason.ifBlank { "unknown" }}. Nothing was written."
+                        Toast.makeText(
+                            this@PocketRuntimeActivity,
+                            "Undo blocked: ${reply.reason.ifBlank { "unknown" }}",
+                            Toast.LENGTH_LONG,
+                        ).show()
                     } else {
                         undoHistoryText.text = "Undone and verified (${reply.undoId})."
+                        Toast.makeText(
+                            this@PocketRuntimeActivity, "Undone", Toast.LENGTH_SHORT,
+                        ).show()
                         refreshGitState(wid)
                     }
                     refreshUndoHistory(wid)

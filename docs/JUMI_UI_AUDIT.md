@@ -142,6 +142,12 @@ pretending.
 | codesRejectChange | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | rejectBtn | wired |
 | codesAcceptChange | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | acceptBtn | wired |
 | runtimeUnavailableStatus | platform/android-voice/app/src/main/java/dev/jumi/voice/ui/JumiUiContract.kt | honestLabel | honest-unavailable |
+| keyVisibilityButton | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | toggleKeyVisibility | wired |
+| removeKeyConfirm | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | flex_remove_key_title | wired |
+| modelErrorView | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | setFieldError | wired |
+| memberUndoButton | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | confirmUndo | wired |
+| composerDraft | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | prefs.chatDraft | wired |
+| chatSendDebounce | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | chatTurnInFlight | wired |
 
 ## What was rebuilt this task
 
@@ -166,6 +172,21 @@ pretending.
   error come from real runtime state; unwired surfaces (Reach phone-session
   host, Jumi-1 runner, describe-photo, Web Design Reviewer) stay
   honest-unavailable/deferred.
+
+## Small-bug inventory (Phase 1) and fixes
+
+Grouped issues found before coding and their status after Phase 2:
+
+- **Copy output**: message long-press menu has Copy (exact message text, clipboard + "copied" toast); chat message text is selectable; the action row intentionally shows only real handlers (no Share/Edit/Retry buttons were invented). Tool results, Reach results and diff/hunk panels are plain selectable text with the same long-press copy; hunk review rows show explicit Accept/Reject/Undo states. Fixed/pinned by tests.
+- **Composer & keyboard**: added `adjustResize` for MainActivity so the input is never hidden; "+" now dismisses the keyboard before opening the menu; double-send/double-tap debounced (one turn in flight, 400ms floor, cleared on completion/cancel/failure); draft text persists in `JumiPrefs.chatDraft`, restored on reopen and cleared only on send; composer primary controls stay 48dp and the pill/privacy pulse 44dp.
+- **Chat list & scroll**: auto-scroll now sticks to bottom only when already near the bottom (160dp slack), so reading older messages is never yanked; older messages remain selectable; empty chat keeps the single welcome bubble; no timestamps/action truncation changes needed (existing rows wrap).
+- **Sheets & menus**: model sheet remains exactly 2 rows in order with one checkmark, Done persists and updates the pill, reopen shows current selection, default dialog closes on scrim/back; row touch height 56dp.
+- **Toggles & settings**: mode toggle persists (existing); Reach toggle default ON in settings and the Coworker-only "+" row both persist immediately and remove tools with 0 calls when off; Codes never shows Reach.
+- **Jumi Flex fields**: added masked-key Show/Hide toggle (48dp, contentDescription, masked by default); Remove key now asks a confirmation dialog before deleting from Keystore custody (toast feedback); inline validation errors under the Model and Base URL fields (client hints, Python remains authoritative); Test connection disables during the request and always re-enables; blank key still keeps the saved key and key never appears in status/toast/prefs/ledger.
+- **Codes diff/undo**: Undo history row gets a contentDescription; undo result/blocked feedback includes a toast plus the existing honest state line; conflict/no-model states remain honestly disabled.
+- **States**: honest READY gating (`JumiUiContract.honestLabel`) unchanged; runtime unavailable statuses remain explicit; no developer dump on the chat surface.
+- **Accessibility & touch**: 44dp minimum / 48dp primary targets verified; new controls carry contentDescription; contrast uses existing tokens on pure black; no horizontal scroll introduced.
+- **Known honest gap**: there is no floating scroll-down indicator chip in this codebase; auto-scroll behaviour was fixed instead of adding an unverified overlay. Share/Edit/Retry actions have no backend handler and are therefore not shown (no dead buttons).
 
 ## Limits
 

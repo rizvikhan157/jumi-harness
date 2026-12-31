@@ -153,6 +153,8 @@ class TestDeadControlInventory(unittest.TestCase):
         "flexRemoveKeyButton", "flexModePicker", "voiceEntryApproveButton",
         "voiceEntryDeclineButton", "voiceTile", "codesRejectAll",
         "codesAcceptAll", "codesUndo", "runtimeUnavailableStatus",
+        "keyVisibilityButton", "removeKeyConfirm", "modelErrorView",
+        "memberUndoButton", "composerDraft", "chatSendDebounce",
     )
 
     def test_every_wiring_map_row_maps_to_real_code_or_honest_unavailable(self) -> None:
@@ -358,6 +360,110 @@ class TestReachAndHonestStatusContracts(unittest.TestCase):
         routing = _read("platform/android-voice/app/src/main/python/jumi_runtime/pocket_runtime/capability_routing.py")
         self.assertIn("verify_gate", routing)
         self.assertIn('"apply_allowed": False', routing)
+
+
+class TestSmallBugFixes(unittest.TestCase):
+    def test_copy_feedback_and_selectable_output(self) -> None:
+        main = _read(MAIN)
+        self.assertIn("private fun copyChatText(messageId: Int)", main)
+        self.assertIn("clipboard.setPrimaryClip(ClipData.newPlainText(\"Jumi message\", text))", main)
+        self.assertIn("Toast.makeText(this, R.string.chat_copied, Toast.LENGTH_SHORT).show()", main)
+        self.assertIn("setTextIsSelectable(true)", main)
+        self.assertIn("R.string.chat_copy", main)
+        # Edit/Retry/Share have no backend handler -> not shown as dead buttons
+        menu = main[main.index("private fun toggleMessageMenu"):main.index("private fun showDeleteConfirm")]
+        for absent in ("chat_retry", "chat_share", "chat_edit"):
+            self.assertNotIn(absent, menu, absent)
+
+    def test_composer_debounce_draft_keyboard_and_scroll(self) -> None:
+        main = _read(MAIN)
+        self.assertIn("chatTurnInFlight", main)
+        self.assertIn("lastChatSendAt", main)
+        self.assertIn("SystemClock.elapsedRealtime()", main)
+        self.assertIn("if (chatTurnInFlight || now - lastChatSendAt < 400L) return", main)
+        self.assertIn("chatTurnInFlight = false", main)
+        self.assertIn("prefs.chatDraft = \"\"", main)
+        self.assertIn("prefs.chatDraft = chatInput.text.toString()", main)
+        self.assertIn("if (prefs.chatDraft.isNotBlank()) setText(prefs.chatDraft)", main)
+        prefs = _read("platform/android-voice/app/src/main/java/dev/jumi/voice/JumiPrefs.kt")
+        self.assertIn("var chatDraft: String", prefs)
+        self.assertIn('const val KEY_CHAT_DRAFT = "chat_draft"', prefs)
+        self.assertIn("override fun onPause()", main)
+        self.assertIn("private fun hideSoftKeyboard()", main)
+        menu = main[main.index("private fun showAttachMenu"):main.index("private fun maybeShowFirstLaunchSetup")]
+        self.assertIn("hideSoftKeyboard()", menu)
+        manifest = _read("platform/android-voice/app/src/main/AndroidManifest.xml")
+        self.assertIn('android:windowSoftInputMode="adjustResize"', manifest)
+        scroll = main[main.index("private fun scrollChatToBottom()"):main.index("private fun scrollChatToView")]
+        self.assertIn("slack > dp(160)", scroll)
+        self.assertIn("stick to the bottom", scroll.lower())
+        # Enter sends via IME_ACTION_SEND (existing), no duplicate send path
+        self.assertIn("EditorInfo.IME_ACTION_SEND", main)
+        self.assertIn("composer.addView(micButton)", main)
+        self.assertIn("composer.addView(callButton)", main)
+        self.assertIn("composer.addView(sendButton)", main)
+
+    def test_flex_key_toggle_remove_confirm_validation_and_loading(self) -> None:
+        flex = _read(FLEX)
+        self.assertIn("private fun toggleKeyVisibility()", flex)
+        self.assertIn("TYPE_TEXT_VARIATION_VISIBLE_PASSWORD", flex)
+        self.assertIn("keyVisibilityButton", flex)
+        self.assertIn('contentDescription = getString(R.string.flex_key_toggle_desc)', flex)
+        self.assertIn("minimumHeight = dp(48)", flex)
+        # remove key asks confirmation before clearing custody
+        remove = flex[flex.index("private fun onRemoveKeyTapped()"):flex.index("private fun performRemoveKey()")]
+        self.assertIn("AlertDialog.Builder(this)", remove)
+        self.assertIn("R.string.flex_remove_key_title", remove)
+        self.assertIn("R.string.flex_remove_key_message", remove)
+        self.assertIn("performRemoveKey()", remove)
+        self.assertIn("FlexTokenStore.clear(this)", flex)
+        # inline validation errors under fields
+        self.assertIn("private fun validateForm(): Boolean", flex)
+        self.assertIn("private fun fieldError(): TextView", flex)
+        self.assertIn("setFieldError(modelErrorView", flex)
+        self.assertIn("setFieldError(baseUrlErrorView", flex)
+        self.assertIn("R.string.flex_error_model_required", flex)
+        self.assertIn("R.string.flex_error_base_url", flex)
+        # test connection disables during request and re-enables
+        test = flex[flex.index("private fun onTestConnectionTapped()"):flex.index("private fun onSaveAndUseTapped()")]
+        self.assertIn("if (testing) return", test)
+        self.assertIn("testButton?.isEnabled = false", test)
+        self.assertIn("testing = false", test)
+        self.assertIn("testButton?.isEnabled = true", test)
+        self.assertIn("if (!validateForm()) return", test)
+        save = flex[flex.index("private fun onSaveAndUseTapped()"):flex.index("private fun onRemoveKeyTapped()")]
+        self.assertIn("if (!validateForm()) return", save)
+        # key never echoed in toasts/status strings
+        for bad in ("typedKey", "transientKey"):
+            for line in flex.splitlines():
+                if "Toast" in line:
+                    self.assertNotIn(bad, line)
+
+    def test_pocket_undo_feedback_and_accessibility(self) -> None:
+        pocket = _read(POCKET)
+        self.assertIn('undoBtn.contentDescription =', pocket)
+        self.assertIn("Undo applied change", pocket)
+        self.assertIn('this@PocketRuntimeActivity, "Undone", Toast.LENGTH_SHORT', pocket)
+        self.assertIn('Toast.makeText(', pocket)
+        self.assertIn('"Undo blocked: ', pocket)
+        self.assertIn("import android.widget.Toast", pocket)
+        # honest states remain: blocked undo writes nothing
+        self.assertIn("Nothing was written.", pocket)
+
+    def test_small_bug_audit_doc_section_and_new_strings(self) -> None:
+        doc = _audit()
+        self.assertIn("## Small-bug inventory (Phase 1) and fixes", doc)
+        for area in ("Copy output", "Composer & keyboard", "Chat list & scroll",
+                     "Sheets & menus", "Toggles & settings", "Jumi Flex fields",
+                     "Codes diff/undo", "States", "Accessibility & touch",
+                     "Known honest gap"):
+            self.assertIn(area, doc, area)
+        strings = _read("platform/android-voice/app/src/main/res/values/strings.xml")
+        for key in ("flex_key_show", "flex_key_hide", "flex_key_toggle_desc",
+                    "flex_error_model_required", "flex_error_model_chars",
+                    "flex_error_base_url", "flex_remove_key_title",
+                    "flex_remove_key_message", "flex_remove_key_confirm"):
+            self.assertIn(key, strings, key)
 
 
 if __name__ == "__main__":

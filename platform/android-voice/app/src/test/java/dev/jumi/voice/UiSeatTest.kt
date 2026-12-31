@@ -135,10 +135,46 @@ object UiSeatTest {
             Regex("minimumHeight = dp\\(48\\)").findAll(flex).count() >= 3)
         check("Flex setup fields are at least 52dp",
             Regex("minHeight = dp\\(52\\)").findAll(flex).count() >= 3)
+        // --- small-bug fixes (31 Dec 2026) ------------------------------
+        check("composer debounces double send",
+            main.contains("chatTurnInFlight") && main.contains("lastChatSendAt") &&
+                main.contains("now - lastChatSendAt < 400L"))
+        check("draft survives background and clears on send",
+            main.contains("prefs.chatDraft = chatInput.text.toString()") &&
+                main.contains("if (prefs.chatDraft.isNotBlank()) setText(prefs.chatDraft)") &&
+                main.contains("prefs.chatDraft = \"\"") &&
+                (read("app/src/main/java/dev/jumi/voice/JumiPrefs.kt") ?: "").contains("var chatDraft: String"))
+        check("+ menu dismisses keyboard and composer uses adjustResize",
+            main.contains("hideSoftKeyboard()") &&
+                (read("app/src/main/AndroidManifest.xml") ?: "").contains(
+                    "android:windowSoftInputMode=\"adjustResize\""))
+        check("auto-scroll only sticks when already near the bottom",
+            main.contains("slack > dp(160)"))
+        check("copy gives instant feedback",
+            main.contains("copyChatText(messageId)") && main.contains("R.string.chat_copied"))
+        val flexSrc2 = read("app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt") ?: ""
+        check("Flex key has show/hide toggle",
+            flexSrc2.contains("toggleKeyVisibility()") &&
+                flexSrc2.contains("TYPE_TEXT_VARIATION_VISIBLE_PASSWORD"))
+        check("Flex remove key needs confirmation",
+            flexSrc2.contains("R.string.flex_remove_key_title") &&
+                flexSrc2.contains("R.string.flex_remove_key_message") &&
+                flexSrc2.contains("performRemoveKey()"))
+        check("Flex shows inline validation errors under fields",
+            flexSrc2.contains("setFieldError(modelErrorView") &&
+                flexSrc2.contains("setFieldError(baseUrlErrorView"))
+        check("Flex test connection disables while running",
+            flexSrc2.contains("if (testing) return") &&
+                flexSrc2.contains("testButton?.isEnabled = false") &&
+                flexSrc2.contains("testButton?.isEnabled = true"))
+        val pocketSrc = read("app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt") ?: ""
+        check("Pocket undo has feedback and accessible description",
+            pocketSrc.contains("Undo applied change") && pocketSrc.contains("\"Undone\""))
         val docs = read("../../docs/JUMI_UI_AUDIT.md") ?: ""
         check("audit doc exists with inventory and wiring map",
             docs.contains("## Feature inventory") &&
-                docs.contains("## UI-to-backend wiring map"))
+                docs.contains("## UI-to-backend wiring map") &&
+                docs.contains("## Small-bug inventory (Phase 1) and fixes"))
 
         println("ui seat: passed=$passed failed=$failed")
         if (failed > 0) {

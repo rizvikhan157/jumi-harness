@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import dev.jumi.voice.flex.FlexMode
@@ -47,6 +48,15 @@ class JumiFlexActivity : AppCompatActivity() {
     private var testButton: Button? = null
     private var saveAndUseButton: Button? = null
     private var removeKeyButton: Button? = null
+    private var keyVisibilityButton: Button? = null
+    private var modelErrorView: TextView? = null
+    private var baseUrlErrorView: TextView? = null
+
+    @Volatile
+    private var testing = false
+
+    @Volatile
+    private var keyVisible = false
 
     @Volatile
     private var connected = false
@@ -121,6 +131,8 @@ class JumiFlexActivity : AppCompatActivity() {
             setHintTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
         }
         root.addView(modelInput)
+        modelErrorView = fieldError()
+        root.addView(modelErrorView)
 
         root.addView(fieldLabel(getString(R.string.flex_base_url_label)))
         baseUrlInput = EditText(this).apply {
@@ -132,6 +144,8 @@ class JumiFlexActivity : AppCompatActivity() {
             setHintTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
         }
         root.addView(baseUrlInput)
+        baseUrlErrorView = fieldError()
+        root.addView(baseUrlErrorView)
 
         root.addView(fieldLabel(getString(R.string.flex_api_key_label)))
         keyInput = EditText(this).apply {
@@ -145,6 +159,13 @@ class JumiFlexActivity : AppCompatActivity() {
         }
         root.addView(keyInput)
         root.addView(hintText(getString(R.string.flex_api_key_note)))
+        keyVisibilityButton = Button(this).apply {
+            text = getString(R.string.flex_key_show)
+            contentDescription = getString(R.string.flex_key_toggle_desc)
+            minimumHeight = dp(48)
+            setOnClickListener { toggleKeyVisibility() }
+        }
+        root.addView(keyVisibilityButton)
 
         root.addView(fieldLabel(getString(R.string.flex_mode_label)))
         modeSpinner = Spinner(this).apply {
@@ -224,6 +245,67 @@ class JumiFlexActivity : AppCompatActivity() {
         setTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
     }
 
+    /** Inline field error shown directly under its field (empty = hidden). */
+    private fun fieldError(): TextView = TextView(this).apply {
+        text = ""
+        textSize = 12f
+        visibility = View.GONE
+        setPadding(0, dp(4), 0, 0)
+        setTextColor(ContextCompat.getColor(context, R.color.jumi_danger_red))
+    }
+
+    private fun setFieldError(view: TextView?, message: String) {
+        view?.text = message
+        view?.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun toggleKeyVisibility() {
+        keyVisible = !keyVisible
+        keyInput?.inputType = if (keyVisible) {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        } else {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        keyInput?.selectionEnd?.let { end ->
+            if (end >= 0) keyInput?.setSelection(minOf(end, keyInput?.text?.length ?: 0))
+        }
+        keyVisibilityButton?.text = getString(
+            if (keyVisible) R.string.flex_key_hide else R.string.flex_key_show
+        )
+    }
+
+    /** Client-side form hints; the Python side stays authoritative. */
+    private fun validateForm(): Boolean {
+        val model = modelInput?.text?.toString().orEmpty().trim()
+        var ok = true
+        if (model.isEmpty()) {
+            setFieldError(modelErrorView, getString(R.string.flex_error_model_required))
+            ok = false
+        } else if (!Regex("[A-Za-z0-9][A-Za-z0-9._:/\\-]{0,119}").matches(model)) {
+            setFieldError(modelErrorView, getString(R.string.flex_error_model_chars))
+            ok = false
+        } else {
+            setFieldError(modelErrorView, "")
+        }
+        val presetDefault = FLEX_PRESETS.getOrNull(
+            providerSpinner?.selectedItemPosition ?: 0
+        )?.defaultBaseUrl.orEmpty()
+        val baseUrl = baseUrlInput?.text?.toString().orEmpty().trim().ifEmpty { presetDefault }
+        val lowerHost = baseUrl.lowercase()
+        val badHost = listOf(
+            "http://", "https://localhost", "https://127.", "https://10.",
+            "https://192.168.", "https://172.16.", "https://169.254.",
+            "@", " ",
+        ).any { lowerHost.contains(it) }
+        if (!baseUrl.startsWith("https://") || badHost) {
+            setFieldError(baseUrlErrorView, getString(R.string.flex_error_base_url))
+            ok = false
+        } else {
+            setFieldError(baseUrlErrorView, "")
+        }
+        return ok
+    }
+
     private fun loadSavedConfig() {
         val savedProvider = FlexPrefs.providerId(this)
         val index = FLEX_PRESETS.indexOfFirst { it.id == savedProvider }.coerceAtLeast(0)
@@ -285,6 +367,8 @@ class JumiFlexActivity : AppCompatActivity() {
 
     /** One light test request, ONLY from this user tap. */
     private fun onTestConnectionTapped() {
+        if (testing) return
+        if (!validateForm()) return
         val provider = currentProviderId()
         val model = modelInput?.text?.toString().orEmpty().trim()
         val baseUrl = baseUrlInput?.text?.toString().orEmpty().trim()
@@ -292,6 +376,8 @@ class JumiFlexActivity : AppCompatActivity() {
         val typedKey = keyInput?.text?.toString().orEmpty().trim()
         val transientKey = typedKey.ifEmpty { FlexTokenStore.load(this) }
         markDisconnected()
+        testing = true
+        testButton?.isEnabled = false
         setStatus(getString(R.string.flex_status_testing))
         thread(name = "jumi-flex-test") {
             val map = try {
@@ -303,6 +389,8 @@ class JumiFlexActivity : AppCompatActivity() {
             val status = map["status"].orEmpty().ifEmpty { "network_failed" }
             val ok = status == "connected" && map["connected"].orEmpty() == "true"
             runOnUiThread {
+                testing = false
+                testButton?.isEnabled = true
                 connected = ok
                 connectedSignature = if (ok) currentSignature() else ""
                 setStatus(statusLabel(status))
@@ -313,6 +401,7 @@ class JumiFlexActivity : AppCompatActivity() {
 
     /** Only reachable after a connected test for the exact provider/model/URL. */
     private fun onSaveAndUseTapped() {
+        if (!validateForm()) return
         val provider = currentProviderId()
         val model = modelInput?.text?.toString().orEmpty().trim()
         val baseUrl = baseUrlInput?.text?.toString().orEmpty().trim()
@@ -362,11 +451,29 @@ class JumiFlexActivity : AppCompatActivity() {
     }
 
     private fun onRemoveKeyTapped() {
+        // Destructive custody action: always needs an explicit confirmation.
+        val hadKey = FlexTokenStore.hasKey(this) || FlexPrefs.verified(this)
+        if (!hadKey) {
+            Toast.makeText(this, R.string.flex_status_key_removed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.flex_remove_key_title)
+            .setMessage(R.string.flex_remove_key_message)
+            .setNegativeButton(R.string.chat_cancel, null)
+            .setPositiveButton(R.string.flex_remove_key_confirm) { _, _ ->
+                performRemoveKey()
+            }
+            .show()
+    }
+
+    private fun performRemoveKey() {
         FlexTokenStore.clear(this)
         FlexPrefs.saveVerified(this, false)
         keyInput?.setText("")
         markDisconnected()
         setStatus(getString(R.string.flex_status_key_removed))
+        Toast.makeText(this, R.string.flex_status_key_removed, Toast.LENGTH_SHORT).show()
         val provider = currentProviderId()
         val model = modelInput?.text?.toString().orEmpty().trim()
         val baseUrl = baseUrlInput?.text?.toString().orEmpty().trim()
