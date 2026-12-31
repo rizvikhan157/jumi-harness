@@ -2703,9 +2703,15 @@ def get_default_reach(root: Any = None) -> "ReachService":
     service = _DEFAULT_REACH.get(key)
     if service is None:
         base = Path(str(root)) if root else None
+        ledger = None
+        if base is not None:
+            try:
+                ledger = EgressLedger(base / "reach_egress.jsonl")
+            except Exception:  # noqa: BLE001 - unwritable root: RAM-only Reach
+                ledger = None
         service = ReachService(
             enabled=DEFAULT_ENABLED,
-            ledger=EgressLedger(base / "reach_egress.jsonl") if base else None,
+            ledger=ledger,
             settings_path=(base / "reach_settings.json") if base else None,
         )
         _DEFAULT_REACH[key] = service

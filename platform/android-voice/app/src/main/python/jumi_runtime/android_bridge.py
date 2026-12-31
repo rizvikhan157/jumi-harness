@@ -7462,11 +7462,26 @@ def flex_save_and_use(flex_mode=None):
         return _flat({"ok": False, "reason": type(exc).__name__})
 
 
-def _reach_service():
-    """Default-ON Jumi Reach service for Coworker (settings + egress ledger)."""
-    from .reach import get_default_reach
+_REACH_FALLBACK = None
 
-    return get_default_reach(_hub_root())
+
+def _reach_service():
+    """Default-ON Jumi Reach service for Coworker (settings + egress ledger).
+
+    Unwritable hub storage must never break a chat turn: construction falls
+    back to an in-RAM default-ON Reach service with no ledger file.
+    """
+    global _REACH_FALLBACK
+    try:
+        from .reach import get_default_reach
+
+        return get_default_reach(_hub_root())
+    except Exception:  # noqa: BLE001 - never raise into the bridge
+        if _REACH_FALLBACK is None:
+            from .reach import DEFAULT_ENABLED, ReachService
+
+            _REACH_FALLBACK = ReachService(enabled=DEFAULT_ENABLED)
+        return _REACH_FALLBACK
 
 
 def _reach_flat(result):

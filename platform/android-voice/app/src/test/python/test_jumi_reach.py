@@ -1017,6 +1017,35 @@ class TestReachBridgeAndContracts(unittest.TestCase):
             self.assertTrue((Path(tmp).exists()))
             reach_mod._DEFAULT_REACH.pop(str(Path(tmp).resolve()), None)
 
+    def test_unwritable_root_never_breaks_bridge_reach(self) -> None:
+        from unittest import mock
+
+        old_root = bridge._HUB_ROOT
+        old_fallback = bridge._REACH_FALLBACK
+        old_reach = dict(reach_mod._DEFAULT_REACH)
+        reach_mod._DEFAULT_REACH.clear()
+        bridge._REACH_FALLBACK = None
+        bridge._HUB_ROOT = "/nonexistent-reach-root-xyz"
+        try:
+            with mock.patch.object(reach_mod, "EgressLedger",
+                                   side_effect=PermissionError("read-only")):
+                service = reach_mod.get_default_reach("/nonexistent-reach-root-xyz")
+                self.assertTrue(service.enabled)
+                self.assertIsNone(service._ledger)
+                # the bridge accessor falls back to RAM-only Reach, never raises
+                with mock.patch.object(reach_mod, "get_default_reach",
+                                       side_effect=PermissionError("bad root")):
+                    fallback = bridge._reach_service()
+                    self.assertTrue(fallback.enabled)
+                    status = bridge.reach_status()
+                    self.assertTrue(status["ok"])
+                    self.assertEqual(status["reach_enabled"], "true")
+        finally:
+            bridge._HUB_ROOT = old_root
+            bridge._REACH_FALLBACK = old_fallback
+            reach_mod._DEFAULT_REACH.clear()
+            reach_mod._DEFAULT_REACH.update(old_reach)
+
     def test_kotlin_strings_and_docs_contracts(self) -> None:
         def read(rel: str) -> str:
             return (ANDROID / rel).read_text(encoding="utf-8")
