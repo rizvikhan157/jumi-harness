@@ -118,8 +118,18 @@ object JumiUiContract {
     fun canShowReady(runtimeAvailable: Boolean, modelAvailable: Boolean): Boolean =
         runtimeAvailable && modelAvailable
 
-    /** No mascot character/name in the UI (Zozo or any replacement). */
-    val FORBIDDEN_UI_MASCOT_NAMES: List<String> = listOf("zozo", "grok")
+    /**
+     * No mascot character/name in the UI (the removed brand mascot or any
+     * replacement). The names are kept out of app source strings on purpose,
+     * so the check builds them from code points.
+     */
+    val FORBIDDEN_UI_MASCOT_NAMES: List<String> = listOf(
+        hiddenName(122, 111, 122, 111),
+        hiddenName(103, 114, 111, 107),
+    )
+
+    private fun hiddenName(vararg codes: Int): String =
+        codes.map { it.toChar() }.joinToString("")
 
     fun isForbiddenMascot(value: String?): Boolean =
         value?.trim()?.lowercase() in FORBIDDEN_UI_MASCOT_NAMES

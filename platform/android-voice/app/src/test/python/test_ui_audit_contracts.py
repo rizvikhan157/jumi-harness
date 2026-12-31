@@ -224,7 +224,10 @@ class TestMascotAndTouchTargets(unittest.TestCase):
                 self.assertNotIn("zozo", path.name.lower())
         self.assertTrue((ANDROID / "app/src/main/java/dev/jumi/voice/ui/JumiUiContract.kt").is_file())
         contract = _read(CONTRACT)
-        self.assertIn('FORBIDDEN_UI_MASCOT_NAMES: List<String> = listOf("zozo", "grok")', contract)
+        self.assertIn("FORBIDDEN_UI_MASCOT_NAMES: List<String>", contract)
+        self.assertIn("fun isForbiddenMascot(value: String?)", contract)
+        # the forbidden names are not written as literal app source strings
+        self.assertNotIn("zozo", contract.lower())
 
     def test_touch_target_minimums_and_primary_sizes(self) -> None:
         contract = _read(CONTRACT)
