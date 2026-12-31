@@ -24,6 +24,7 @@ it goes through the same gate and the same verifier as everything else.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -684,6 +685,50 @@ class ToolRegistryImpl:
             checks["hardware_device_pair"] = check_hw_pair
             checks["hardware_device_unpair"] = check_hw_unpair
             checks["hardware_device_list"] = check_hw_list
+        # Jumi Reach (30 Dec 2026): Coworker read-only internet tools. The
+        # checker re-derives evidence from the ReachService's own cache and
+        # audit tail (args digest + recorded status) - never a re-fetch and
+        # never the tool vouching for itself.
+        reach_handler = handlers.get("reach_search")
+        reach_obj = getattr(reach_handler, "reach_service", None)
+        if (
+            reach_obj is not None
+            and hasattr(reach_obj, "cached")
+            and hasattr(reach_obj, "audit")
+        ):
+            from .reach import _args_digest
+
+            def _make_reach_check(tool_name: str):
+                def check_reach(args: dict[str, Any], outcome: Outcome) -> Outcome:
+                    try:
+                        expected = reach_obj.cached(tool_name, args)
+                    except Exception:  # noqa: BLE001
+                        return Outcome(Status.FAILED, "verification_mismatch")
+                    if expected is None or outcome.payload != expected:
+                        return Outcome(Status.FAILED, "verification_mismatch")
+                    try:
+                        parsed = json.loads(outcome.payload)
+                    except Exception:  # noqa: BLE001
+                        return Outcome(Status.FAILED, "verification_mismatch")
+                    if not isinstance(parsed, dict) or not parsed.get("status"):
+                        return Outcome(Status.FAILED, "verification_mismatch")
+                    try:
+                        digest = _args_digest(tool_name, args)
+                        rows = reach_obj.audit
+                    except Exception:  # noqa: BLE001
+                        return Outcome(Status.FAILED, "verification_mismatch")
+                    if not any(
+                        row.get("tool") == tool_name
+                        and row.get("args_digest") == digest
+                        for row in rows[-10:]
+                    ):
+                        return Outcome(Status.FAILED, "verification_mismatch")
+                    return outcome
+
+                return check_reach
+
+            for _tool_name in ("reach_search", "reach_read", "reach_transcript"):
+                checks[_tool_name] = _make_reach_check(_tool_name)
         return checks
 
 
@@ -722,6 +767,7 @@ def build_typed_registry(
     seo_auditor: Any = None,
     personal_rule_store: Any = None,
     hardware_bridge: Any = None,
+    reach_service: Any = None,
 ) -> ToolRegistryImpl:
     store = notes or NoteStore()
     reg = ToolRegistryImpl()
@@ -1062,6 +1108,13 @@ def build_typed_registry(
                 ),
                 handler=hardware_bridge.command_text,
             )
+        )
+    if reach_service is not None:
+        # Coworker default ON: the three read-only Reach tools are added to
+        # the allowlist whenever Reach is enabled (the service is default-ON;
+        # the user toggle turns it off and then adds none).
+        reach_service.register_tools(
+            reg, param_factory=Param, tool_factory=TypedTool, spec_factory=ToolSpec,
         )
     reg.add(
         TypedTool(

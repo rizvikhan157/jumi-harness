@@ -14088,8 +14088,8 @@ Jumi-original equivalent of the studied pattern and label it original.
   pre-Slice-99 behaviour exactly. This wiring code around the copied
   class is original Jumi code and is labelled as such; only the
   counter class/ratio helper are the upstream copy.
-  Notices state after Appendix 5: 379863 bytes, sha256
-  `94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`
+  Notices state after Appendix 5: 382015 bytes, sha256
+  `baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8`
   (root == APK asset).
 
 ### Hermes candidates read and rejected for copy (evidence from code)
@@ -14205,8 +14205,8 @@ Patterns read upstream (API/tree reads at the pins above, no clone):
   (`word_count`/`send_note` only).
 
 Jumi-original code added this slice (no upstream code copied, so
-THIRD_PARTY_NOTICES.md is unchanged at 379863 bytes, sha256
-`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`):
+THIRD_PARTY_NOTICES.md is unchanged at 382015 bytes, sha256
+`baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8`):
 
 - `PairingBook.sas_code` / `sas_code_for_peer` (pairing.py): 6-digit
   HMAC SAS over the pairing id under the derived pairing secret;
@@ -14266,8 +14266,8 @@ though the Python was tested since Slice 95/96.
 Built this slice (original Jumi code only — the pairing-link
 logic itself is the existing Jumi-original Slice 95/96
 `pairing_link.py`; no upstream code was read-copied or added,
-so THIRD_PARTY_NOTICES.md is unchanged at 379863 bytes, sha256
-`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`):
+so THIRD_PARTY_NOTICES.md is unchanged at 382015 bytes, sha256
+`baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8`):
 
 - `JumiCoreBridge.PairingLinkReply` gains the flat `link` scalar;
   `SharedProjectTransport` gains `pairingLinkEncode` /
@@ -14511,8 +14511,8 @@ writer and Slice 104 Keystore custody original Jumi code.
 Owner order (18 Dec 2026): install everything not yet installed, in
 safe recommended scope. No new upstream copy was taken in this slice
 and no new dependency was added; THIRD_PARTY_NOTICES.md is unchanged
-(379863 bytes, sha256
-`94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750`).
+(382015 bytes, sha256
+`baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8`).
 Copilot's Sense/Flow/Vault/Network/Actions text (owner-pasted
 18 Dec 2026) is reference only - no code copied from it, no Actions
 SDK, marketplace or continuous-surveillance surface built. Grok-level

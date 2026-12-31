@@ -2118,6 +2118,15 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
     fun flexSaveAndUse(flexMode: String): Map<String, String> =
         flexCall("flex_save_and_use", flexMode)
 
+    /** Jumi Reach bridge (30 Dec 2026): default-ON Coworker internet channels. */
+    fun reachStatus(): Map<String, String> = flexCall("reach_status")
+
+    fun reachSetEnabled(enabled: Boolean): Map<String, String> =
+        flexCall("reach_set_enabled", enabled)
+
+    fun coworkerReach(text: String): Map<String, String> =
+        flexCall("coworker_reach", text)
+
     override fun hubExecute(text: String, workspaceId: String): JumiCoreBridge.HubReply {
         val mod = module ?: return JumiCoreBridge.HubReply(ok = false, reason = "runtime_not_loaded")
         return try {

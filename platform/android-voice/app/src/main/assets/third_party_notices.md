@@ -6804,3 +6804,44 @@ actually decoded. When the pack or the native library is absent, or a decode
 fails, the state is unavailable/error with a named reason and the existing
 `JumiAsr` engine may run only as `jumi_asr_fallback` in logs/tests - it is
 never relabelled as TinyASR. No network or cloud ASR fallback exists.
+
+## Appendix 9 — Jumi Reach: Agent-Reach channels reimplemented phone-native (2026-12-30)
+
+Reach adapts the channel behavior of **Agent-Reach**
+(https://github.com/Panniantong/agent-reach), fetched 2026-12-30 at pinned
+commit `6b0b283ef90c6078ba1e49d84bfd8b1b24b05722`, under the MIT License
+(Copyright (c) 2025 Agent Eyes). The upstream channel modules
+(`agent_reach/channels/*.py`, `agent_reach/skill/SKILL_en.md`) were read to
+learn each channel's actions, parameters and structured output; nothing was
+copied verbatim into Jumi and no package dependency was added. Jumi's
+implementation lives in `platform/android-voice/app/src/main/python/
+jumi_runtime/reach.py` (original code). The desktop CLI was deliberately NOT
+seated: no uv install, no Chrome cookie-state copying off-device, no external
+CLI shell-out, no yt-dlp binary. Login-using channels read only the phone's
+own logged-in session through a `PhoneSessionReader` seam; passwords and
+cookies never leave the device. All 14 channels are accounted for in
+`docs/JUMI_REACH.md`.
+
+### Full license text: Agent-Reach (MIT)
+
+MIT License
+
+Copyright (c) 2025 Agent Eyes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

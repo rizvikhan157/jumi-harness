@@ -218,6 +218,18 @@ _ARCHITECTURE_POLICIES = (
                "Reads state from one paired LAN device; the user must approve it."),
     ToolPolicy("hardware_device_command", CONFIRM, EXTERNAL,
                "Sends one allowlisted command to a paired LAN device; verified by re-reading its state; the user must approve it."),
+    # Jumi Reach (30 Dec 2026): Coworker read-only internet channels. Reads
+    # only - never posts, comments, likes, messages or writes anywhere; the
+    # tool body owns the permission check, egress ledger, HTTPS/private-IP
+    # policy, timeout/size caps and per-channel rate limits. Reach is ON by
+    # default inside Coworker, so these three rows are routine autonomous
+    # reads; turning Reach off removes the tools from the allowlist entirely.
+    ToolPolicy("reach_search", ALLOW, ROUTINE,
+               "Read-only internet search across Reach channels; no write or post."),
+    ToolPolicy("reach_read", ALLOW, ROUTINE,
+               "Reads one public page or the phone's own logged-in session; no write."),
+    ToolPolicy("reach_transcript", ALLOW, ROUTINE,
+               "Reads one subtitle/transcript; honest unavailable when absent."),
 )
 
 _BUILTIN_POLICIES = _SHIPPED_POLICIES + _ARCHITECTURE_POLICIES

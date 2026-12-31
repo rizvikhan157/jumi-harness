@@ -250,6 +250,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var composerBar: LinearLayout
     private lateinit var modelPillButton: Button
     private lateinit var flexSetupButton: Button
+    private lateinit var reachToggleButton: Button
     private var detailsVisible = false
 
     private val transcriptListener: (List<JumiTranscriptLog.Entry>) -> Unit = { renderLog(it) }
@@ -377,6 +378,16 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(this@MainActivity, JumiFlexActivity::class.java))
             }
         }
+        // Jumi Reach: default ON inside Coworker; this is the single settings
+        // toggle so the user can turn it off. Nothing else needs setup.
+        reachToggleButton = Button(this).apply {
+            contentDescription = getString(R.string.reach_toggle_desc)
+            setOnClickListener {
+                JumiReach.setEnabled(this@MainActivity, !JumiReach.isEnabled(this@MainActivity))
+                updateReachToggleLabel()
+            }
+        }
+        updateReachToggleLabel()
         // Assistant-role diagnostic. The user cannot run adb, so the app must be
         // able to say for itself whether Android has granted the assistant role.
         // This is the on-device evidence that the picker fix worked.
@@ -648,6 +659,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(pauseButton)
         root.addView(assistantButton)
         root.addView(flexSetupButton)
+        root.addView(reachToggleButton)
         root.addView(roleText)
         root.addView(languageButton)
         root.addView(testButton)
@@ -6921,6 +6933,19 @@ class MainActivity : AppCompatActivity() {
         currentMode = JumiMode.COWORKER
         modeBar?.show(JumiMode.COWORKER)
         updateModelPill()
+        updateReachToggleLabel()
+    }
+
+    /** Reach settings toggle label: "Reach: On" (default) / "Reach: Off". */
+    private fun updateReachToggleLabel() {
+        if (!::reachToggleButton.isInitialized) return
+        reachToggleButton.text = getString(
+            R.string.reach_toggle_label,
+            getString(
+                if (JumiReach.isEnabled(this)) R.string.reach_toggle_on
+                else R.string.reach_toggle_off
+            ),
+        )
     }
 
     /** Jumi Flex model pill: shows the active model label next to "+". */

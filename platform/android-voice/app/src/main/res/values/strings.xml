@@ -540,4 +540,8 @@
     <string name="flex_status_saved_active">Saved. Jumi Flex is active.</string>
     <string name="flex_status_save_failed">Could not activate Jumi Flex:</string>
     <string name="flex_status_key_removed">Key removed from custody</string>
+    <string name="reach_toggle_label">Reach: %1$s</string>
+    <string name="reach_toggle_on">On</string>
+    <string name="reach_toggle_off">Off</string>
+    <string name="reach_toggle_desc">Jumi Reach internet access inside Coworker. On by default; turn off to stop all Reach channels.</string>
 </resources>

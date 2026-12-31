@@ -54,8 +54,8 @@ from jumi_runtime import android_bridge  # noqa: E402
 from jumi_runtime.specialist_executor import TASK_TOOL  # noqa: E402
 
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
-NOTICES_SHA256 = "94ef737f9dee927e14d5e1be06b7c46fc3f1b6620df517e78276b9a27ad00750"
-NOTICES_BYTES = 379863
+NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
+NOTICES_BYTES = 382015
 
 
 def _root():

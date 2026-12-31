@@ -38,11 +38,20 @@ class JumiPrefs(context: Context) {
         get() = prefs.getString(KEY_LANG, "bn") ?: "bn"
         set(value) = prefs.edit().putString(KEY_LANG, value).apply()
 
+    /**
+     * Jumi Reach (internet channels inside Coworker). DEFAULT ON - no install
+     * or manual enable step; the user can turn it off with this one toggle.
+     */
+    var reachEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REACH_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_REACH_ENABLED, value).apply()
+
     private companion object {
         const val KEY_ENABLED = "always_ready_enabled"
         const val KEY_PAUSED = "microphone_paused"
         const val KEY_ASSISTANT_REQUESTED = "assistant_role_requested"
         const val KEY_LANG = "response_language"
         const val KEY_SETUP_DONE = "setup_completed"
+        const val KEY_REACH_ENABLED = "reach_enabled"
     }
 }

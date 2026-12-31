@@ -363,6 +363,7 @@ def _roster_orchestrator() -> Orchestrator | None:
         personal_rule_store=_PERSONAL_RULES,
         hardware_bridge=_HARDWARE_BRIDGE,
         plugin_store_path=_PLUGIN_STORE_PATH,
+        reach_service=_reach_service(),
     )
 
 
@@ -1683,6 +1684,7 @@ def _shared_lifecycle_orchestrator() -> Orchestrator | None:
         personal_rule_store=_PERSONAL_RULES,
         hardware_bridge=_HARDWARE_BRIDGE,
         plugin_store_path=_PLUGIN_STORE_PATH,
+        reach_service=_reach_service(),
     )
 
 
@@ -3093,6 +3095,7 @@ def handle(command: Any, locked: Any = False) -> dict[str, Any]:
         personal_rule_store=_PERSONAL_RULES,
         hardware_bridge=_HARDWARE_BRIDGE,
         plugin_store_path=_PLUGIN_STORE_PATH,
+        reach_service=_reach_service(),
         )
         turn = _CURRENT.handle(command, bool(locked))
         _LAST = turn
@@ -4502,6 +4505,7 @@ def skills_plugins_status() -> dict[str, Any]:
             personal_rule_store=_PERSONAL_RULES,
             hardware_bridge=_HARDWARE_BRIDGE,
             plugin_store_path=_PLUGIN_STORE_PATH,
+            reach_service=_reach_service(),
         )
         return {
             "ok": True, "reason": "ok",
@@ -7456,6 +7460,101 @@ def flex_save_and_use(flex_mode=None):
         return _flat(_flex_service().save_and_use(mode))
     except Exception as exc:  # noqa: BLE001
         return _flat({"ok": False, "reason": type(exc).__name__})
+
+
+def _reach_service():
+    """Default-ON Jumi Reach service for Coworker (settings + egress ledger)."""
+    from .reach import get_default_reach
+
+    return get_default_reach(_hub_root())
+
+
+def _reach_flat(result):
+    out = {}
+    if isinstance(result, dict):
+        for key, item in result.items():
+            if isinstance(item, bool):
+                out[str(key)] = "true" if item else "false"
+            elif isinstance(item, (list, dict)):
+                out[str(key)] = json.dumps(item, ensure_ascii=False, default=str)[:20000]
+            elif item is None:
+                out[str(key)] = ""
+            else:
+                out[str(key)] = str(item)[:20000]
+    return out
+
+
+def reach_status():
+    """Reach setting + channel registry (default ON inside Coworker)."""
+    try:
+        status = _reach_service().status()
+        return {
+            "ok": True, "reason": "",
+            "reach_enabled": "true" if status.get("reach_enabled") else "false",
+            "default_enabled": "true" if status.get("default_enabled") else "false",
+            "tools_json": json.dumps(status.get("tools") or []),
+            "channels_json": json.dumps(status.get("channels") or []),
+            "upstream_commit": str((status.get("upstream") or {}).get("commit") or ""),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": type(exc).__name__, "reach_enabled": "false",
+                "default_enabled": "true", "tools_json": "[]",
+                "channels_json": "[]", "upstream_commit": ""}
+
+
+def reach_set_enabled(enabled):
+    """User settings toggle; default stays ON until turned off."""
+    try:
+        res = _reach_service().set_enabled(_bool_arg(enabled))
+        return {"ok": bool(res.get("ok")), "reason": str(res.get("reason") or ""),
+                "reach_enabled": "true" if res.get("reach_enabled") else "false"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": type(exc).__name__, "reach_enabled": "false"}
+
+
+def reach_search(query, channels=""):
+    try:
+        result = _reach_service().search(str(query or ""), str(channels or "") or None)
+        return _reach_flat(result)
+    except Exception as exc:  # noqa: BLE001
+        return {"schema": "jumi.reach.v1", "ok": "false", "status": "network_failed",
+                "reason": type(exc).__name__, "items": "[]"}
+
+
+def reach_read(channel, target):
+    try:
+        result = _reach_service().read(str(channel or ""), str(target or ""))
+        return _reach_flat(result)
+    except Exception as exc:  # noqa: BLE001
+        return {"schema": "jumi.reach.v1", "ok": "false", "status": "network_failed",
+                "reason": type(exc).__name__}
+
+
+def reach_transcript(url):
+    try:
+        result = _reach_service().transcript(str(url or ""))
+        return _reach_flat(result)
+    except Exception as exc:  # noqa: BLE001
+        return {"schema": "jumi.reach.v1", "ok": "false", "status": "network_failed",
+                "reason": type(exc).__name__}
+
+
+def coworker_reach(text=""):
+    """Coworker default-ON Reach context: tool specs + automatic route."""
+    try:
+        ctx = _reach_service().coworker_reach(str(text or "") or None)
+        return {
+            "ok": True, "reason": "",
+            "reach_enabled": "true" if ctx.get("reach_enabled") else "false",
+            "setup_required": "false",
+            "tool_names": ",".join(ctx.get("tool_names") or []),
+            "tools_json": json.dumps(ctx.get("tools") or []),
+            "route_json": json.dumps(ctx.get("route") or {}),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": type(exc).__name__, "reach_enabled": "false",
+                "setup_required": "false", "tool_names": "", "tools_json": "[]",
+                "route_json": "{}"}
 
 
 def _hub_latest_workspace_id(hub):

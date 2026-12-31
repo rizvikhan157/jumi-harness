@@ -222,8 +222,11 @@ class JumiHub:
         # needed pack in the background; no manual download page.
         from ..tinyasr_packs import TinyAsrPackStore
         from ..voice_pack_manager import VoicePackAutoManager
+        from ..reach import get_default_reach
 
         self.voice_packs = TinyAsrPackStore(self.root / "tinyasr_packs")
+        # Jumi Reach: default-ON Coworker internet channels (shared instance).
+        self.reach = get_default_reach(self.root)
         self.voice_pack_manager = VoicePackAutoManager(
             self.voice_packs, self.root / "voice_pack_job.json"
         )
