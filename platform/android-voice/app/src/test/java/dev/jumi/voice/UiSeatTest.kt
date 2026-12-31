@@ -106,7 +106,8 @@ object UiSeatTest {
 
         // --- source contracts: premium shell controls --------------------
         check("menu button stays 48dp",
-            main.contains("FrameLayout.LayoutParams(dp(48), dp(48))"))
+            main.contains("val headerMenuButton = Button(this)") &&
+                main.contains("LinearLayout.LayoutParams(dp(48), dp(48))"))
         check("privacy pulse meets touch minimum",
             main.contains("minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)"))
         check("composer pill uses the 44dp minimum",
