@@ -672,7 +672,7 @@ class CoworkerAutoCoordinator:
             sub = task_rows.get(row.get("task_id"))
             binding = getattr(sub, "hidden_session", None) or {}
             display_id = int(binding.get("display_id", -1) or -1)
-            suffix = f" - hidden display {display_id}" if display_id >= 0 else ""
+            suffix = f" - hidden display {display_id}" if display_id > 0 else ""
             lines.append(
                 f"{name} - {row.get('task', '')} - {row.get('ui_label', '')}{suffix}"
             )

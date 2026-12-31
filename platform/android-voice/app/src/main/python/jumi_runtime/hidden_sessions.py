@@ -202,6 +202,10 @@ class HiddenDisplayHost:
                 display_id = int(reply.get("display_id"))
             except (TypeError, ValueError):
                 return {"ok": False, "reason": REASON_UNAVAILABLE, "session": None}
+            # Fail closed: display id 0 (or negative) is the MAIN display.
+            # Hidden work must never be relabelled onto the main display.
+            if display_id <= 0:
+                return {"ok": False, "reason": REASON_CONFLICT, "session": None}
             if str(reply.get("session_tag") or aid) != aid:
                 # A provider answer for another agent is never accepted.
                 return {"ok": False, "reason": REASON_CONFLICT, "session": None}

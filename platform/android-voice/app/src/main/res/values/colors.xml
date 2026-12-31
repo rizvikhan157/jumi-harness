@@ -16,7 +16,7 @@
     <color name="jumi_surface_raised">#FF1C1C1E</color>
     <color name="jumi_composer_surface">#FF1C1C1E</color>
     <color name="jumi_icon_background">#FF050505</color>
-    <color name="ic_launcher_background">#FF050505</color>
+    <color name="ic_launcher_background">#FF000000</color>
     <color name="jumi_border">#FF2A2A34</color>
     <!-- Coworker | Codes mode pill: grey track, darker selected pill. -->
     <color name="jumi_mode_track">#FF33333A</color>

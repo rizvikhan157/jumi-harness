@@ -188,6 +188,19 @@ Grouped issues found before coding and their status after Phase 2:
 - **Accessibility & touch**: 44dp minimum / 48dp primary targets verified; new controls carry contentDescription; contrast uses existing tokens on pure black; no horizontal scroll introduced.
 - **Known honest gap**: there is no floating scroll-down indicator chip in this codebase; auto-scroll behaviour was fixed instead of adding an unverified overlay. Share/Edit/Retry actions have no backend handler and are therefore not shown (no dead buttons).
 
+## Logo + handover
+
+The final pass replaced the launcher mark with the hand-built vector logo
+(`docs/JUMI_LOGO.md`, master SVG + PNG exports, wired as Android launcher /
+adaptive icon + splash icon only; the chat surface keeps its plain text
+wordmark and no mascot anywhere). The architecture sequence audit, build/test
+commands, proof, file map, honest limits and the owner's Pixel checklist live
+in `docs/JUMI_FINAL_HANDOVER.md`. Big bugs fixed this pass: hidden display id 0
+(main display) is rejected fail-closed; Reach toggle is reconciled and synced
+with the runtime on resume; tall-bubble near-bottom auto-scroll now tracks a
+pre-append `chatNearBottom` flag. Inventory counts are unchanged (no new
+backend feature was invented).
+
 ## Limits
 
 Code/CI only: no phone/device test, no live API run, no live scrape, no

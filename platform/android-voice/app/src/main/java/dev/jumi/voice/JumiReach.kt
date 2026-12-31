@@ -18,14 +18,32 @@ object JumiReach {
     fun isEnabled(context: Context): Boolean = JumiPrefs(context).reachEnabled
 
     fun setEnabled(context: Context, enabled: Boolean): Boolean {
-        JumiPrefs(context).reachEnabled = enabled
-        return try {
+        var actual = enabled
+        try {
             val transport = ChaquopyVoiceTransport().takeIf { it.isReady() }
-                ?: return enabled
-            val map = transport.reachSetEnabled(enabled)
-            if (map["ok"] == "true") map["reach_enabled"] == "true" else enabled
+            if (transport != null) {
+                val map = transport.reachSetEnabled(enabled)
+                // The toggle shows what the runtime actually accepted.
+                if (map["ok"] == "true") actual = map["reach_enabled"] == "true"
+            }
         } catch (t: Throwable) {
-            enabled
+            actual = enabled
+        }
+        JumiPrefs(context).reachEnabled = actual
+        return actual
+    }
+
+    /**
+     * Push the persisted toggle to the runtime whenever the host resumes or
+     * the Python runtime becomes available, so the setting can never drift
+     * (OFF stays OFF across restarts and runtime reloads).
+     */
+    fun syncRuntime(context: Context) {
+        try {
+            val transport = ChaquopyVoiceTransport().takeIf { it.isReady() } ?: return
+            transport.reachSetEnabled(isEnabled(context))
+        } catch (t: Throwable) {
+            // Runtime absent: the persisted pref is applied on the next sync.
         }
     }
 

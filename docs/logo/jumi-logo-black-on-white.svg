@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 108 108" role="img" aria-label="Jumi Harness mark">
+  <title>Jumi Harness</title>
+  <rect width="108" height="108" rx="0" fill="#FFFFFF"/>
+  <g fill="none" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M66 26V54A18 18 0 0 1 30 54" stroke-width="11"/>
+    <path d="M40 32.2L62 39" stroke-width="4.4"/>
+  </g>
+  <circle cx="34" cy="30" r="7" fill="#000000"/>
+</svg>

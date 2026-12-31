@@ -395,8 +395,11 @@ class TestSmallBugFixes(unittest.TestCase):
         manifest = _read("platform/android-voice/app/src/main/AndroidManifest.xml")
         self.assertIn('android:windowSoftInputMode="adjustResize"', manifest)
         scroll = main[main.index("private fun scrollChatToBottom()"):main.index("private fun scrollChatToView")]
-        self.assertIn("slack > dp(160)", scroll)
+        self.assertIn("if (!chatNearBottom) return@post", scroll)
         self.assertIn("stick to the bottom", scroll.lower())
+        self.assertIn("chatNearBottom", main)
+        self.assertIn("setOnScrollChangeListener", main)
+        self.assertIn("JumiReach.syncRuntime(this)", main)
         # Enter sends via IME_ACTION_SEND (existing), no duplicate send path
         self.assertIn("EditorInfo.IME_ACTION_SEND", main)
         self.assertIn("composer.addView(micButton)", main)

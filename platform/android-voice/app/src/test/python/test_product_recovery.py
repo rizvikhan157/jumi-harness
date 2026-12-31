@@ -89,7 +89,7 @@ def test_directive_colour_tokens():
     assert colors["jumi_surface"] == "#FF17171B"
     assert colors["jumi_surface_raised"] == "#FF1C1C1E"
     assert colors["jumi_composer_surface"] == "#FF1C1C1E"
-    assert colors["ic_launcher_background"] == "#FF050505"
+    assert colors["ic_launcher_background"] == "#FF000000"  # final logo: pure black
     # Zozo removed from the UI (30 Dec 2026): no mascot token remains,
     # the mode pill has its own grey track / darker pill tokens.
     assert "jumi_zozo_cyan" not in colors

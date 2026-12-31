@@ -149,7 +149,8 @@ object UiSeatTest {
                 (read("app/src/main/AndroidManifest.xml") ?: "").contains(
                     "android:windowSoftInputMode=\"adjustResize\""))
         check("auto-scroll only sticks when already near the bottom",
-            main.contains("slack > dp(160)"))
+            main.contains("chatNearBottom") && main.contains("if (!chatNearBottom) return@post") &&
+                main.contains("setOnScrollChangeListener"))
         check("copy gives instant feedback",
             main.contains("copyChatText(messageId)") && main.contains("R.string.chat_copied"))
         val flexSrc2 = read("app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt") ?: ""
@@ -170,11 +171,27 @@ object UiSeatTest {
         val pocketSrc = read("app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt") ?: ""
         check("Pocket undo has feedback and accessible description",
             pocketSrc.contains("Undo applied change") && pocketSrc.contains("\"Undone\""))
+        check("Reach toggle syncs with runtime on resume",
+            main.contains("JumiReach.syncRuntime(this)") &&
+                (read("app/src/main/java/dev/jumi/voice/JumiReach.kt") ?: "").contains("fun syncRuntime(context: Context)"))
         val docs = read("../../docs/JUMI_UI_AUDIT.md") ?: ""
         check("audit doc exists with inventory and wiring map",
             docs.contains("## Feature inventory") &&
                 docs.contains("## UI-to-backend wiring map") &&
                 docs.contains("## Small-bug inventory (Phase 1) and fixes"))
+        val handover = read("../../docs/JUMI_FINAL_HANDOVER.md") ?: ""
+        check("final handover doc covers sequence, build, proof, limits, checklist",
+            handover.contains("Architecture sequence audit") &&
+                handover.contains("How to build and test") &&
+                handover.contains("Known limits") &&
+                handover.contains("Owner next-stage checklist"))
+        val logoSvg = read("../../docs/logo/jumi-logo-master-white-on-black.svg") ?: ""
+        check("logo master SVG is vector-only on pure black",
+            logoSvg.contains("<svg") && logoSvg.contains("path") && logoSvg.contains("circle") &&
+                logoSvg.contains("#000000") && !logoSvg.lowercase().contains("zozo"))
+        val foreground = read("app/src/main/res/drawable/ic_launcher_foreground.xml") ?: ""
+        check("launcher foreground vector carries the logo mark",
+            foreground.contains("M66,26 V54 A18,18 0 0 1 30,54"))
 
         println("ui seat: passed=$passed failed=$failed")
         if (failed > 0) {

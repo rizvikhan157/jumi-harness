@@ -250,6 +250,7 @@ class MainActivity : AppCompatActivity() {
     private var learningDestination: String = ""
     private lateinit var composerBar: LinearLayout
     @Volatile private var chatTurnInFlight = false
+    @Volatile private var chatNearBottom = true
     private var lastChatSendAt = 0L
     private lateinit var modelPillButton: Button
     private lateinit var flexSetupButton: Button
@@ -701,6 +702,14 @@ class MainActivity : AppCompatActivity() {
             addView(chatColumn)
         }
         val contentScroll = ScrollView(this).apply { addView(scrollColumn) }
+        // Track whether the reader is at/near the bottom BEFORE a new bubble
+        // is appended, so tall bubbles still scroll when they were at bottom
+        // and reading older messages is never yanked away.
+        contentScroll.setOnScrollChangeListener { v, _, _, _, _ ->
+            val child = v.getChildAt(0) ?: return@setOnScrollChangeListener
+            chatNearBottom = child.height <= v.height ||
+                child.height - (v.scrollY + v.height) <= dp(160)
+        }
         chatScroll = contentScroll
         TouchFeel.configureScroll(contentScroll)
 
@@ -4480,11 +4489,11 @@ class MainActivity : AppCompatActivity() {
     private fun scrollChatToBottom() {
         if (!::chatScroll.isInitialized) return
         chatScroll.post {
-            // Stick to the bottom only when the reader was already near it;
-            // reading older messages is never yanked away by a new bubble.
+            // Stick to the bottom only when the reader was already near it
+            // (tracked before the append); reading older messages is never
+            // yanked away, and tall new bubbles still scroll at the bottom.
+            if (!chatNearBottom) return@post
             val child = chatScroll.getChildAt(0) ?: return@post
-            val slack = child.height - (chatScroll.scrollY + chatScroll.height)
-            if (child.height > chatScroll.height && slack > dp(160)) return@post
             if (TouchFeel.reducedMotion(this)) {
                 chatScroll.fullScroll(View.FOCUS_DOWN)
             } else if (child.height > 0) {
@@ -4492,6 +4501,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 chatScroll.fullScroll(View.FOCUS_DOWN)
             }
+            chatNearBottom = true
         }
     }
 
@@ -6994,6 +7004,7 @@ class MainActivity : AppCompatActivity() {
         modeBar?.show(JumiMode.COWORKER)
         updateModelPill()
         updateReachToggleLabel()
+        JumiReach.syncRuntime(this)
     }
 
     /** Reach settings toggle label: "Reach: On" (default) / "Reach: Off". */
