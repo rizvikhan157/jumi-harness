@@ -21,6 +21,8 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.ImageButton
+import android.content.res.ColorStateList
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -722,7 +724,11 @@ class MainActivity : AppCompatActivity() {
         // menu button on the left, centred segmented pill in the middle,
         // existing trust pill on the right. No mascot anywhere: the
         // wordmark row below is plain text only.
-        val header = FrameLayout(this).apply {
+        // Header is now a horizontal bar so the compact status chip can
+        // never overlap the mode bar. (previously: val header = FrameLayout(this).apply { )
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(56)
             val padH = dp(10)
             setPadding(padH, dp(6), padH, dp(4))
@@ -732,51 +738,54 @@ class MainActivity : AppCompatActivity() {
             text = "⋮"
             contentDescription = getString(R.string.chat_menu_desc)
             textSize = 20f
+            isAllCaps = false
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
             background = ovalBackground(R.color.jumi_surface_raised, R.color.jumi_border)
-            layoutParams = FrameLayout.LayoutParams(dp(48), dp(48)).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setOnClickListener { showDetails() }
         }
         modeBar = JumiModeBarView(this, currentMode) { mode ->
             onModeSelectedFromBar(mode)
         }
         val modeSlot = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
             )
             addView(
                 modeBar?.root,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
                 )
             )
         }
         // Slice 68: Privacy Pulse - trust signal, real values only.
+        // Compact status chip: honest state without crowding the mode bar.
         privacyPulse = Button(this).apply {
-            text = getString(R.string.privacy_pulse_loading)
+            text = getString(R.string.privacy_pulse_loading_compact)
             contentDescription = getString(R.string.privacy_pulse_detail_header)
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_local_cyan))
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
             textSize = 12f
+            isAllCaps = false
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = dp(86)
             background = pillBackground(
                 R.color.jumi_surface_raised, R.color.jumi_border, 16
             )
-            val padH2 = dp(10)
-            val padV2 = dp(6)
+            val padH2 = dp(8)
+            val padV2 = dp(4)
             setPadding(padH2, padV2, padH2, padV2)
             minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)
             minWidth = dp(JumiUiContract.MIN_TOUCH_DP)
             gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener { showPrivacyPulse() }
         }
         header.addView(headerMenuButton)
@@ -940,47 +949,67 @@ class MainActivity : AppCompatActivity() {
             }
             addView(row)
         }
+        // Two-line composer shell: compact model row above, input row below.
+        // Input keeps the freed width; controls stay on the right.
         val composer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val pad = dp(12)
-            setPadding(pad, dp(10), pad, dp(14))
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(8)
+            setPadding(pad, dp(6), pad, dp(10))
             setBackgroundColor(ContextCompat.getColor(context, R.color.jumi_background))
-            // Slice 68: keep the composer clear of the Android
-            // navigation bar (systemWindowInsetBottom is the
-            // API-26-safe inset source for this minSdk-26 app).
             setOnApplyWindowInsetsListener { v, insets ->
                 v.setPadding(
-                    pad, dp(10), pad,
-                    dp(14) + insets.systemWindowInsetBottom
+                    pad, dp(6), pad,
+                    dp(10) + insets.systemWindowInsetBottom
                 )
                 insets
             }
         }
+        val composerTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.bottomMargin = dp(6)
+            layoutParams = lp
+        }
+        val composerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
         val plusButton = Button(this).apply {
             text = "+"
             contentDescription = getString(R.string.chat_plus_desc)
+            isAllCaps = false
             background = ovalBackground(R.color.jumi_surface_raised, R.color.jumi_border)
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
             textSize = 22f
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            minWidth = 0
+            minimumWidth = 0
+            val lp = LinearLayout.LayoutParams(dp(48), dp(48))
+            lp.marginEnd = dp(6)
+            layoutParams = lp
             setOnClickListener { v -> showAttachMenu(v) }
         }
-        // Jumi Flex model pill beside the "+" button (left of the composer).
-        // Shows the active model label (Jumi^2 / Jumi Flex); tap opens the
-        // "Choose a model" sheet with exactly two rows.
+        // Jumi Flex model pill (compact chip row above the input). Shows the
+        // active model label; tap opens the 2-row "Choose a model" sheet.
         modelPillButton = Button(this).apply {
             text = FlexUiModel.pillLabel(FlexPrefs.activeModel(this@MainActivity))
             contentDescription = getString(R.string.flex_model_pill_desc)
-            textSize = 13f
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
-            background = pillBackground(R.color.jumi_surface_raised, R.color.jumi_border, 18)
+            textSize = 12f
+            isAllCaps = false
             minWidth = 0
             minimumWidth = 0
-            minHeight = 0
+            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            background = pillBackground(R.color.jumi_surface_raised, R.color.jumi_border, 18)
             minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)
             val padH = dp(12)
-            setPadding(padH, dp(6), padH, dp(6))
+            setPadding(padH, dp(4), padH, dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -991,15 +1020,15 @@ class MainActivity : AppCompatActivity() {
         }
         chatInput = EditText(this).apply {
             hint = getString(R.string.chat_hint)
-            textSize = 16f
+            textSize = 15f
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
             setHintTextColor(ContextCompat.getColor(context, R.color.jumi_text_muted))
-            background = pillBackground(R.color.jumi_composer_surface, R.color.jumi_border, 28)
+            background = pillBackground(R.color.jumi_composer_surface, R.color.jumi_border, 24)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 1
             maxLines = 5
-            val padH = dp(18)
-            setPadding(padH, dp(12), padH, dp(12))
+            val padH = dp(14)
+            setPadding(padH, dp(10), padH, dp(10))
             imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -1010,52 +1039,56 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lp.marginStart = dp(10)
-            lp.marginEnd = dp(10)
+            lp.marginEnd = dp(6)
             layoutParams = lp
             if (prefs.chatDraft.isNotBlank()) setText(prefs.chatDraft)
         }
-        val micButton = Button(this).apply {
-            text = "🎤"
+        val micButton = ImageButton(this).apply {
             contentDescription = getString(R.string.chat_mic_desc)
-            textSize = 20f
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            setImageResource(R.drawable.ic_mic)
+            imageTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.jumi_text)
+            )
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
             background = ovalBackground(R.color.jumi_composer_surface, R.color.jumi_border)
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                marginEnd = dp(10)
+                marginEnd = dp(6)
             }
             setOnClickListener { startSpeechInput() }
         }
-        val sendButton = Button(this).apply {
-            text = "↑"
+        val sendButton = ImageButton(this).apply {
             contentDescription = getString(R.string.chat_send)
-            textSize = 20f
-            setTextColor(ContextCompat.getColor(context, R.color.black))
+            setImageResource(R.drawable.ic_arrow_up)
+            imageTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.black)
+            )
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
             background = ovalBackground(R.color.jumi_primary, null)
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setOnClickListener { sendChat() }
         }
-        // Slice 107: Call beside Send opens the same existing
-        // on-device voice session as the + button; no telephony
-        // is invented here.
-        val callButton = Button(this).apply {
-            text = "☎"
+        val callButton = ImageButton(this).apply {
             contentDescription = getString(R.string.chat_call_desc)
-            textSize = 20f
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            setImageResource(R.drawable.ic_call)
+            imageTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.jumi_text)
+            )
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
             background = ovalBackground(R.color.jumi_surface_raised, R.color.jumi_border)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                marginEnd = dp(10)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginEnd = dp(6)
             }
             setOnClickListener { onTestVoice() }
         }
         composerBar = composer
-        composer.addView(plusButton)
-        composer.addView(modelPillButton)
-        composer.addView(chatInput)
-        composer.addView(micButton)
-        composer.addView(callButton)
-        composer.addView(sendButton)
+        composerTop.addView(modelPillButton)
+        composerRow.addView(plusButton)
+        composerRow.addView(chatInput)
+        composerRow.addView(micButton)
+        composerRow.addView(callButton)
+        composerRow.addView(sendButton)
+        composer.addView(composerTop)
+        composer.addView(composerRow)
         screenRoot.addView(quoteBar)
         screenRoot.addView(secureInputBar)
         screenRoot.addView(composer)
@@ -1498,17 +1531,26 @@ class MainActivity : AppCompatActivity() {
             )
         }
         if (::privacyPulse.isInitialized) {
-            privacyPulse.text = getString(
+            val fullLabel = getString(
                 when {
                     !reply.ok -> R.string.privacy_pulse_unavailable
                     !reply.modelLoaded -> R.string.privacy_pulse_model_missing
                     else -> R.string.privacy_pulse_local
                 }
             )
+            privacyPulse.text = getString(
+                when {
+                    !reply.ok -> R.string.privacy_pulse_unavailable_compact
+                    !reply.modelLoaded -> R.string.privacy_pulse_missing_compact
+                    else -> R.string.privacy_pulse_local_compact
+                }
+            )
+            privacyPulse.contentDescription =
+                fullLabel + " - " + getString(R.string.privacy_pulse_detail_header)
             privacyPulse.setTextColor(
                 ContextCompat.getColor(
                     this,
-                    if (modelReady) R.color.jumi_local_cyan else R.color.jumi_warning_amber
+                    if (modelReady) R.color.jumi_local_cyan else R.color.jumi_text
                 )
             )
         }

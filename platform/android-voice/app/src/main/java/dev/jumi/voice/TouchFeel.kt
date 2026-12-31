@@ -100,6 +100,7 @@ object TouchFeel {
 
     /** Apply the touch pass to every control already in [root]. */
     fun configureTree(root: View) {
+        if (root is Button) root.isAllCaps = false
         when (root) {
             is Button -> configureButton(root)
             is EditText -> configureField(root)

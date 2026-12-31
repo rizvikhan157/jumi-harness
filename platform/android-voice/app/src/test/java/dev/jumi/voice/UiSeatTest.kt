@@ -111,18 +111,18 @@ object UiSeatTest {
             main.contains("minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)"))
         check("composer pill uses the 44dp minimum",
             main.contains("minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)"))
-        check("composer keeps plus -> pill -> input -> mic -> call -> send",
-            main.indexOf("composer.addView(plusButton)") > 0 &&
-                main.indexOf("composer.addView(modelPillButton") >
-                main.indexOf("composer.addView(plusButton)") &&
-                main.indexOf("composer.addView(chatInput)") >
-                main.indexOf("composer.addView(modelPillButton") &&
-                main.indexOf("composer.addView(micButton)") >
-                main.indexOf("composer.addView(chatInput)") &&
-                main.indexOf("composer.addView(callButton)") >
-                main.indexOf("composer.addView(micButton)") &&
-                main.indexOf("composer.addView(sendButton)") >
-                main.indexOf("composer.addView(callButton)"))
+        check("composer keeps plus -> input -> mic -> call -> send with pill chip row above",
+            main.indexOf("composerTop.addView(modelPillButton") > 0 &&
+                main.indexOf("composerRow.addView(plusButton)") >
+                main.indexOf("composerTop.addView(modelPillButton") &&
+                main.indexOf("composerRow.addView(chatInput)") >
+                main.indexOf("composerRow.addView(plusButton)") &&
+                main.indexOf("composerRow.addView(micButton)") >
+                main.indexOf("composerRow.addView(chatInput)") &&
+                main.indexOf("composerRow.addView(callButton)") >
+                main.indexOf("composerRow.addView(micButton)") &&
+                main.indexOf("composerRow.addView(sendButton)") >
+                main.indexOf("composerRow.addView(callButton)"))
         check("attach menu is Coworker-only Reach toggle",
             main.contains("currentMode == JumiMode.COWORKER") &&
                 main.contains("toggleReachFromComposer") &&
@@ -171,6 +171,24 @@ object UiSeatTest {
         val pocketSrc = read("app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt") ?: ""
         check("Pocket undo has feedback and accessible description",
             pocketSrc.contains("Undo applied change") && pocketSrc.contains("\"Undone\""))
+        check("header is a horizontal bar with compact status chip (no overlap)",
+            main.contains("val header = LinearLayout(this).apply {") &&
+                main.contains("orientation = LinearLayout.HORIZONTAL") &&
+                main.contains("maxWidth = dp(86)") &&
+                main.contains("privacy_pulse_missing_compact"))
+        check("composer uses two-line layout and vector icons (no emoji)",
+            main.contains("composerTop.addView(modelPillButton") &&
+                main.contains("composer.addView(composerRow)") &&
+                main.contains("R.drawable.ic_mic") &&
+                main.contains("R.drawable.ic_call") &&
+                main.contains("R.drawable.ic_arrow_up") &&
+                !main.contains("\"\uD83C\uDFA4\"") &&
+                (read("app/src/main/java/dev/jumi/voice/TouchFeel.kt") ?: "").contains(
+                    "if (root is Button) root.isAllCaps = false"))
+        check("status bar theme is pure black with light icons",
+            (read("app/src/main/res/values/themes.xml") ?: "").contains("android:statusBarColor") &&
+                (read("app/src/main/res/values/themes.xml") ?: "").contains(
+                    "android:windowLightStatusBar"))
         check("Reach toggle syncs with runtime on resume",
             main.contains("JumiReach.syncRuntime(this)") &&
                 (read("app/src/main/java/dev/jumi/voice/JumiReach.kt") ?: "").contains("fun syncRuntime(context: Context)"))

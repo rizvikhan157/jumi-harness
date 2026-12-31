@@ -201,6 +201,35 @@ with the runtime on resume; tall-bubble near-bottom auto-scroll now tracks a
 pre-append `chatNearBottom` flag. Inventory counts are unchanged (no new
 backend feature was invented).
 
+## Device-reported layout bugs fixed (31 Dec 2026)
+
+Found from a real phone screenshot of the chat home:
+
+- **Header overlap**: the old `FrameLayout` header let the wide "● MODEL NOT
+  INSTALLED" trust pill cover the Coworker|Codes toggle. Fixed: header is now a
+  horizontal bar (menu 48dp + flexible centred mode slot weight 1 + compact
+  status chip maxWidth 86dp) so nothing overlaps on small screens.
+- **Loud uppercase status**: trust chip was huge amber all-caps text. Fixed:
+  12sp sentence-case compact labels (`● Local` / `● Setup` / `● Offline` /
+  `● Starting`, max 1 line, ellipsized); full honest text stays in
+  contentDescription + Privacy Pulse details; `TouchFeel` now forces
+  `isAllCaps = false` on every Button (no more "JUMI^2" caps).
+- **Composer input squeezed to a few characters**: 6 controls in one row left
+  ~66dp for text and the hint wrapped to 4 lines. Fixed: two-line composer
+  shell — compact model chip row (`Jumi^2` / `Jumi Flex`, 44dp touch) above the
+  input row (`+`, input weight 1, mic, call, send; 48/48/44/44/48dp) giving the
+  input roughly 140dp+ on a 360dp screen while keeping every control and the
+  original add order contract.
+- **Emoji icons looked cheap**: 🎤/☎ in the composer replaced with committed
+  vector drawables (`ic_mic`, `ic_call`, `ic_arrow_up`) tinted via theme tokens
+  with contentDescription; no emoji icons remain on the chat surface.
+- **White status-bar strip**: theme now sets black `statusBarColor` /
+  `navigationBarColor` and `windowLightStatusBar=false` for the pure-black
+  shell.
+
+Inventory counts are unchanged; the small-bug fixes, wiring map and honest
+limits above still apply (near-bottom auto-scroll pre-append flag unchanged).
+
 ## Limits
 
 Code/CI only: no phone/device test, no live API run, no live scrape, no

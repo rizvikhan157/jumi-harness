@@ -402,9 +402,16 @@ class TestSmallBugFixes(unittest.TestCase):
         self.assertIn("JumiReach.syncRuntime(this)", main)
         # Enter sends via IME_ACTION_SEND (existing), no duplicate send path
         self.assertIn("EditorInfo.IME_ACTION_SEND", main)
-        self.assertIn("composer.addView(micButton)", main)
-        self.assertIn("composer.addView(callButton)", main)
-        self.assertIn("composer.addView(sendButton)", main)
+        self.assertIn("composerRow.addView(micButton)", main)
+        self.assertIn("composerRow.addView(callButton)", main)
+        self.assertIn("composerRow.addView(sendButton)", main)
+        self.assertIn("composerTop.addView(modelPillButton", main)
+        # no emoji icons: vector ImageButtons for mic/call/send
+        self.assertIn("R.drawable.ic_mic", main)
+        self.assertIn("R.drawable.ic_call", main)
+        self.assertIn("R.drawable.ic_arrow_up", main)
+        self.assertNotIn("text = \"🎤\"", main)
+        self.assertNotIn("text = \"☎\"", main)
 
     def test_flex_key_toggle_remove_confirm_validation_and_loading(self) -> None:
         flex = _read(FLEX)
@@ -467,6 +474,54 @@ class TestSmallBugFixes(unittest.TestCase):
                     "flex_error_base_url", "flex_remove_key_title",
                     "flex_remove_key_message", "flex_remove_key_confirm"):
             self.assertIn(key, strings, key)
+
+
+class TestHeaderAndComposerPolish(unittest.TestCase):
+    def test_header_does_not_overlap_mode_bar(self) -> None:
+        main = _read(MAIN)
+        header = main[main.index("val header = LinearLayout(this).apply {"):main.index("detailsPanel = buildDetailsPanel()")]
+        self.assertIn("orientation = LinearLayout.HORIZONTAL", header)
+        self.assertNotIn("FrameLayout(this).apply {\n            minimumHeight = dp(56)", header)
+        self.assertIn("header.addView(headerMenuButton)", header)
+        self.assertIn("header.addView(modeSlot)", header)
+        self.assertIn("header.addView(privacyPulse)", header)
+        self.assertIn("maxWidth = dp(86)", header)
+        self.assertIn("isAllCaps = false", header)
+        # mode slot gets the freed width with weight 1
+        self.assertIn("1f", header)
+
+    def test_privacy_pulse_compact_labels_and_honest_full_description(self) -> None:
+        main = _read(MAIN)
+        block = main[main.index("if (::privacyPulse.isInitialized)"):main.index("if (::homeGreetingText.isInitialized)")]
+        for key in ("privacy_pulse_unavailable_compact", "privacy_pulse_missing_compact",
+                    "privacy_pulse_local_compact"):
+            self.assertIn(key, block, key)
+        self.assertIn("privacyPulse.contentDescription =", block)
+        strings = _read("platform/android-voice/app/src/main/res/values/strings.xml")
+        for key in ("privacy_pulse_loading_compact", "privacy_pulse_unavailable_compact",
+                    "privacy_pulse_missing_compact", "privacy_pulse_local_compact"):
+            self.assertIn(key, strings, key)
+        # legacy full labels stay present for details/legacy contracts
+        for key in ("privacy_pulse_local", "privacy_pulse_model_missing",
+                    "privacy_pulse_unavailable"):
+            self.assertIn(key, strings, key)
+
+    def test_buttons_are_never_all_caps_and_status_bar_is_black(self) -> None:
+        touch = _read("platform/android-voice/app/src/main/java/dev/jumi/voice/TouchFeel.kt")
+        self.assertIn("if (root is Button) root.isAllCaps = false", touch)
+        themes = _read("platform/android-voice/app/src/main/res/values/themes.xml")
+        self.assertIn("android:statusBarColor", themes)
+        self.assertIn("android:windowLightStatusBar", themes)
+        main = _read(MAIN)
+        for token in ("isAllCaps = false",):
+            self.assertIn(token, main)
+
+    def test_vector_icons_are_committed_and_used(self) -> None:
+        for name in ("ic_mic", "ic_call", "ic_arrow_up"):
+            raw = _read(f"platform/android-voice/app/src/main/res/drawable/{name}.xml")
+            self.assertIn("<vector", raw)
+            self.assertIn("android:pathData", raw)
+            self.assertIn("24dp", raw)
 
 
 if __name__ == "__main__":

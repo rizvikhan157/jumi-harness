@@ -11,5 +11,8 @@
         <item name="colorOnSurface">@color/jumi_text</item>
         <item name="android:windowBackground">@color/jumi_background</item>
         <item name="android:textColorPrimary">@color/jumi_text</item>
+        <item name="android:statusBarColor">@color/jumi_background</item>
+        <item name="android:navigationBarColor">@color/jumi_background</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

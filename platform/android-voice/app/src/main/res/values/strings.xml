@@ -278,6 +278,10 @@
     <string name="privacy_pulse_model_missing">\u25CF Model not installed</string>
     <string name="privacy_pulse_processing">Processing: On device</string>
     <string name="privacy_pulse_detail_header">Privacy Pulse</string>
+    <string name="privacy_pulse_loading_compact">● Starting</string>
+    <string name="privacy_pulse_unavailable_compact">● Offline</string>
+    <string name="privacy_pulse_missing_compact">● Setup</string>
+    <string name="privacy_pulse_local_compact">● Local</string>
     <string name="perm_allow_once_real">Allow once</string>
     <string name="perm_allow_session_real">Allow for session</string>
     <string name="perm_detail_loading">Loading exact permission\u2026</string>

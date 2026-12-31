@@ -127,14 +127,14 @@ object FlexSeatTest {
 
         // --- source contracts: composer pill + sheet placement ----------
         val main = read("app/src/main/java/dev/jumi/voice/MainActivity.kt") ?: ""
-        val plusAt = main.indexOf("composer.addView(plusButton)")
-        val pillAt = main.indexOf("composer.addView(modelPillButton", plusAt)
-        val inputAt = main.indexOf("composer.addView(chatInput)", pillAt)
+        val pillAt = main.indexOf("composerTop.addView(modelPillButton")
+        val plusAt = main.indexOf("composerRow.addView(plusButton)", pillAt)
+        val inputAt = main.indexOf("composerRow.addView(chatInput)", plusAt)
         check("model pill added right after + and before text input",
             plusAt >= 0 && pillAt > plusAt && inputAt > pillAt)
-        val micAt = main.indexOf("composer.addView(micButton)", inputAt)
-        val callAt = main.indexOf("composer.addView(callButton)", micAt)
-        val sendAt = main.indexOf("composer.addView(sendButton)", callAt)
+        val micAt = main.indexOf("composerRow.addView(micButton)", inputAt)
+        val callAt = main.indexOf("composerRow.addView(callButton)", micAt)
+        val sendAt = main.indexOf("composerRow.addView(sendButton)", callAt)
         check("mic / call / send controls stay on the right",
             micAt > inputAt && callAt > micAt && sendAt > callAt)
         check("pill label uses active model", main.contains("FlexUiModel.pillLabel"))
