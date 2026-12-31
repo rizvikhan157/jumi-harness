@@ -23,7 +23,7 @@ anything that consumes them; upper layers never bypass a lower gate.
 | 8 | Coworker\|Codes mode shell + premium black UI + audit wiring | `shell/*`, `MainActivity.kt`, `ui/JumiUiContract.kt`, `JumiFlexActivity.kt`, `JumiVoiceEntryActivity.kt`, `docs/JUMI_UI_AUDIT.md` | honest statuses, 44/48dp targets, control wiring map | working-in-code |
 | 9 | Voice entry tile/assistant/PiP + TinyASR native engine + auto pack lifecycle | `JumiTileService.kt`, `JumiVoiceEntry*.kt`, `rust/jumi-tinyasr`, `tinyasr_packs.py`, `voice_pack_manager.py` | verified pack + native lib required; fail-closed missing/corrupt/offline | working-in-code (device unverified) |
 | 10 | Jumi Flex (BYOK): pill + 2-row sheet + setup + Keystore custody + Off/Ask/Auto routing | `FlexUiModel.kt`, `JumiFlexActivity.kt`, `FlexTokenStore.kt`, `flex_providers.py`, `capability_routing.py` | HTTPS endpoint policy, redirect revalidate, key custody, consent + caps, verify gate | working-in-code; live provider call mock-only |
-| 11 | Jumi Reach: default-ON Coworker tools, phone-native channels, routing, merged search | `reach.py`, `policy.py`, `tool_registry.py`, `JumiReach.kt`, `MainActivity.kt` | permission check, HTTPS/private-IP/DNS/redirect, timeout/size, rate limit, key-free egress, CAPTCHA pause | working-in-code; live fetch mock-only; phone-session host reader missing |
+| 11 | Jumi Reach: default-ON Coworker tools, phone-native channels, routing, merged search | `reach.py`, `policy.py`, `tool_registry.py`, `JumiReach.kt`, `AndroidReachSessionHost.kt`, `MainActivity.kt` | permission check, HTTPS/private-IP/DNS/redirect, timeout/size, rate limit, key-free egress, CAPTCHA pause; own-session host returns content only | working-in-code; live fetch mock-only; phone-session host wired (mock-host tested, device session unverified) |
 
 ### Phase-1 findings and fixes (big bugs)
 
@@ -133,9 +133,11 @@ CI job "TinyASR native engine (arm64-v8a + host decode)". Full CI definition:
 
 - **mock-only**: Flex live provider API call; Reach live network fetch;
   Pocket live GitHub Actions API (mock client only).
-- **missing**: Reach phone-session host reader (login channels return honest
-  `login_required` + login guide on device); on-device Jumi-1 LLM
-  runner/weights; describe-photo vision tool.
+- **working-in-code (device session unverified)**: Reach own-session host
+  (`AndroidReachSessionHost` + `HostSessionReader` via
+  `configure_reach_session_host`); mock-host proofs in CI, honest
+  `login_required` + login guide whenever the app has no logged-in session.
+- **missing**: on-device Jumi-1 LLM runner/weights; describe-photo vision tool.
 - **deferred**: Web Design Reviewer skill.
 - **honest gaps**: no floating scroll-down indicator chip (near-bottom
   auto-scroll fixed instead); Reach login channels need the phone's own
@@ -144,6 +146,23 @@ CI job "TinyASR native engine (arm64-v8a + host decode)". Full CI definition:
 - Code/CI only: no phone/device test, no live API run, no live scrape, no
   benchmark, no visual-parity claim. "Handover complete" means code, tests,
   logo and docs are seated and CI-green — never claim it works on a phone.
+
+## Hardening & finishing pass (31 Dec 2026)
+
+- Reach own-session host wired (Kotlin `AndroidReachSessionHost` CookieManager
+  request + Python `HostSessionReader`; cookies never leave Kotlin; CAPTCHA
+  handoff unchanged; mock-host tested).
+- Fast-action dispatcher verified wired (`configure_fast_action_dispatcher` +
+  `AndroidFastActionDispatcher` allowlist behind permission gate).
+- UI: removed floating circular message `⋮` chip (long-press menu keeps copy
+  toast + selectable text); removed duplicate "Model not installed" subtitle
+  (chip says `● Setup`, subtitle says `Tap Setup to add a model`).
+- Flex: 429 `rate_limited` + retry hint, timeout, malformed JSON →
+  `bad_response`; provider usage recorded when present else labeled estimated.
+- Honest limits unchanged: Flex live API / Reach live fetch / Pocket live
+  GitHub API mock-only; on-device Jumi-1 runner/weights and describe-photo
+  missing; Web Design Reviewer deferred. Device session and live endpoints
+  remain unverified (code/CI only).
 
 ## 6. Owner next-stage checklist (real Pixel testing — separate stage)
 

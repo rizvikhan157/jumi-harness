@@ -1525,7 +1525,7 @@ class MainActivity : AppCompatActivity() {
             headerSubtitleText.text = getString(
                 when {
                     !reply.ok -> R.string.chat_header_unavailable
-                    !reply.modelLoaded -> R.string.chat_header_model_missing
+                    !reply.modelLoaded -> R.string.chat_header_setup_hint
                     else -> R.string.chat_header_subtitle
                 }
             )
@@ -6958,19 +6958,11 @@ class MainActivity : AppCompatActivity() {
             lp.marginStart = dp(8)
             layoutParams = lp
         }
-        val overflowButton = Button(this).apply {
-            this.text = "⋮"
-            contentDescription = getString(R.string.chat_bubble_actions_desc)
-            setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
-            background = pillBackground(
-                R.color.jumi_surface_raised, R.color.jumi_border, 16
-            )
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            setOnClickListener { toggleMessageMenu(messageId) }
-        }
+        // Message actions live on the bubble's clean long-press menu (plus
+        // the row long-press below); no floating circular ⋮ chip clutters
+        // the timestamp line.
         metaRow.addView(timeView)
         metaRow.addView(reactionChip)
-        metaRow.addView(overflowButton)
         bubbleColumn.addView(bubble)
         bubbleColumn.addView(metaRow)
         row.addView(bubbleColumn)

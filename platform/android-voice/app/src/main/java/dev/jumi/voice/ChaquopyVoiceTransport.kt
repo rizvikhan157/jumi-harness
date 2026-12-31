@@ -176,6 +176,17 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
             Log.w(TAG, "persistent storage not configured; staying RAM-only", t)
             false
         }
+        // Reach own-session host: the app's own logged-in cookies stay inside
+        // Kotlin (CookieManager + HTTPS request); only page content crosses to
+        // Python. No host => honest login_required + login guide.
+        try {
+            module?.callAttr(
+                "configure_reach_session_host",
+                AndroidReachSessionHost(context.applicationContext),
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Reach session host unavailable; login channels stay login_required", t)
+        }
         // Slice 142: install the narrow Android alarm/timer/calendar/settings
         // dispatcher. Python owns routing and the default-deny permission
         // check; this host accepts only the fixed action allowlist and opens

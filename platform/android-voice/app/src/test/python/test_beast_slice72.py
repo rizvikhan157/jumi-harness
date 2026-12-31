@@ -238,7 +238,7 @@ def test_accessibility_320dp_contract_slice72():
     # Icon-only / symbol controls keep spoken labels.
     for needle in (
         "R.string.chat_plus_desc",
-        "R.string.chat_bubble_actions_desc",
+        "setOnLongClickListener",
         "R.string.secure_entry_desc",
         "R.string.privacy_pulse_detail_header",
         "R.string.app_name",
@@ -246,7 +246,7 @@ def test_accessibility_320dp_contract_slice72():
         assert needle in main, needle
     # 48dp fixed squares for the round controls (plus, overflow).
     # Slice 140 bump: +2 picker/member avatar 48dp squares -> 5 (Slice 138: +1 -> 3).
-    assert main.count("LinearLayout.LayoutParams(dp(48), dp(48))") == 8  # Product Recovery: +mic, call icon, send icon
+    assert main.count("LinearLayout.LayoutParams(dp(48), dp(48))") == 7  # overflow chip removed (long-press menu)
     # Shortcut rows and the chat input are weight-based, so nothing
     # clips at 320dp: rows share width, input takes the remainder.
     home = _segment(

@@ -12,7 +12,7 @@ replacement).
 Status vocabulary: `working-in-code`, `mock-only`, `deferred`, `missing`,
 `broken`, `dead-button`, `fake-status`.
 
-Audit verdicts: working-in-code=29, mock-only=3, deferred=1, missing=3, broken=0, dead-button=0, fake-status=0.
+Audit verdicts: working-in-code=30, mock-only=3, deferred=1, missing=2, broken=0, dead-button=0, fake-status=0.
 
 No broken controls, no dead buttons and no fake-status surfaces were found:
 every visible control either calls a real handler or states honest
@@ -36,7 +36,7 @@ unconfigured search-web, missing on-device model).
 | Reach login channels (own-session fallback + login guide + CAPTCHA pause) | working-in-code | `reach.py` `_LoginChannelBase`, `PhoneSessionReader`; tests | NullSessionReader → honest login_required + guide |
 | Reach experimental channels (Facebook/Instagram) | working-in-code | `reach.py` classes; tests | Honest unavailable `layout_or_login_blocked` when blocked |
 | Reach live network fetch (real scraping boundary) | mock-only | `_default_fetch` via validated https opener; mock transports in CI | No live scrape run in CI |
-| Reach phone-session host wiring (Kotlin hidden-screen → PhoneSessionReader) | missing | bridge default `NullSessionReader`; `phone_control` hidden session exists separately | Login channels stay honest `login_required` on device until this host reader is wired |
+| Reach phone-session host wiring (Kotlin CookieManager own-session host → HostSessionReader) | working-in-code | `AndroidReachSessionHost.kt` wired via `Configure_reach_session_host`; `HostSessionReader`; `test_hardening_pass.py` | Cookies stay in Kotlin CookieManager; host returns page content only; login/CAPTCHA fail closed; mock-host tested, device login session unverified |
 | Voice entry tile / assistant session / light PiP + entry policy | working-in-code | `JumiTileService.kt`, `JumiVoiceEntry.kt`, `JumiVoiceEntryActivity.kt`, `voiceentry/JumiVoiceEntryPolicy.kt`; `VoiceEntrySeatTest` + tests | No MainActivity first screen; denial stops honestly |
 | TinyASR pack registry / download-on-demand / size+sha verify / lazy one pack | working-in-code | `tinyasr_packs.py`, `voice_pack_manager.py`; `test_voice_entry_and_tinyasr`, `test_voice_pack_auto` | Packs not bundled; fail-closed missing/corrupt |
 | TinyASR native engine (arm64 build + host decode) | working-in-code | `rust/jumi-tinyasr`, CI native job + APK verify | Device latency not claimed |
@@ -229,6 +229,30 @@ Found from a real phone screenshot of the chat home:
 
 Inventory counts are unchanged; the small-bug fixes, wiring map and honest
 limits above still apply (near-bottom auto-scroll pre-append flag unchanged).
+
+## Hardening & finishing pass (31 Dec 2026)
+
+- **Reach own-session host wired**: `AndroidReachSessionHost.kt` (Kotlin
+  CookieManager + HTTPS GET, HTTPS-only, private/loopback/metadata blocked,
+  max 3 revalidated redirects, 12s timeout) + `HostSessionReader` (Python)
+  configured via `configure_reach_session_host`; cookies/tokens never cross
+  into Python/results/logs/ledger; CAPTCHA pauses with
+  `captcha_pause_handoff_to_user`; login walls keep `login_required` + guide.
+- **Fast-action dispatcher**: already wired (`AndroidFastActionDispatcher` in
+  `ChaquopyVoiceTransport.install`, allowlisted alarm/timer/calendar/settings/
+  notes/https links behind the Python permission gate) — verified, pinned in
+  `test_hardening_pass.py`.
+- **UI cleanup**: floating circular `⋮` chip beside message timestamps removed
+  (clean long-press menu keeps selectable text + Copy toast); duplicate
+  "Model not installed" removed from the header subtitle (now `Tap Setup to
+  add a model` while the chip shows `● Setup`).
+- **Flex live hardening**: 429 → `rate_limited` with honest retry hint
+  (Retry-After parsed when present); timeout → `timeout`; malformed JSON →
+  `bad_response`; provider usage recorded when returned, otherwise a labeled
+  local estimate (`usage.estimated = true`) — never invented exact billing.
+- **Unchanged honest limits**: mock-only Flex live API / Reach live fetch /
+  Pocket live GitHub API; missing on-device Jumi-1 runner/weights and
+  describe-photo; deferred Web Design Reviewer. Pure-black shell tokens kept.
 
 ## Limits
 

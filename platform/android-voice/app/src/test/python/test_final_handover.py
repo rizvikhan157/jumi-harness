@@ -470,10 +470,10 @@ class TestLogoAndHandoverDocs(unittest.TestCase):
                 continue
             cols = [c.strip() for c in line.replace("\\|", "/").strip("|").split("|")]
             counts[cols[1]] = counts.get(cols[1], 0) + 1
-        self.assertEqual(counts.get("working-in-code"), 29)
+        self.assertEqual(counts.get("working-in-code"), 30)
         self.assertEqual(counts.get("mock-only"), 3)
         self.assertEqual(counts.get("deferred"), 1)
-        self.assertEqual(counts.get("missing"), 3)
+        self.assertEqual(counts.get("missing"), 2)
         self.assertEqual(counts.get("broken", 0), 0)
         self.assertEqual(counts.get("dead-button", 0), 0)
         self.assertEqual(counts.get("fake-status", 0), 0)

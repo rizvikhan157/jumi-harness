@@ -163,6 +163,7 @@
     <string name="chat_header_loading">Starting\u2026</string>
     <string name="chat_header_unavailable">Runtime unavailable</string>
     <string name="chat_header_model_missing">Model not installed</string>
+    <string name="chat_header_setup_hint">Tap Setup to add a model</string>
     <string name="chat_mic_desc">Voice input: type by speaking</string>
     <string name="chat_mic_prompt">Speak now</string>
     <string name="chat_mic_unavailable">Speech input is not available on this phone.</string>

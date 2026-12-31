@@ -7712,6 +7712,45 @@ def configure_fast_action_dispatcher(dispatcher: Any = None) -> dict[str, Any]:
     return {"ok": True, "configured": dispatcher is not None}
 
 
+_REACH_SESSION_HOST: Any = None
+
+
+def configure_reach_session_host(host: Any = None) -> dict[str, Any]:
+    """Install the Kotlin own-session host for Reach login channels.
+
+    The host keeps cookies/tokens inside Kotlin; Python receives only page
+    content + status as JSON. Missing host restores the honest Null reader
+    (login_required + login guide).
+    """
+    from .reach import configure_host_session_reader
+
+    global _REACH_SESSION_HOST
+    if host is None:
+        _REACH_SESSION_HOST = None
+        return configure_host_session_reader(None)
+    if not callable(getattr(host, "open", None)):
+        return {"ok": False, "reason": "session_host_not_callable"}
+    _REACH_SESSION_HOST = _AndroidReachSessionHost(host)
+    return configure_host_session_reader(_REACH_SESSION_HOST)
+
+
+class _AndroidReachSessionHost:
+    """JSON-only adapter for the Kotlin session host (no cookies cross)."""
+
+    def __init__(self, host: Any) -> None:
+        self._host = host
+
+    def open(self, channel: str, action: str, target: str) -> dict[str, Any]:
+        try:
+            raw = self._host.open(str(channel), str(action), str(target))
+            value = json.loads(raw if isinstance(raw, str) else str(raw))
+            if isinstance(value, dict):
+                return value
+        except Exception:  # noqa: BLE001 - host bridge faults fail closed
+            pass
+        return {"status": "unavailable", "reason": "bad_host_reply"}
+
+
 class _AndroidFastActionDispatcher:
     """JSON-only adapter for the Kotlin host; never forwards private text."""
 

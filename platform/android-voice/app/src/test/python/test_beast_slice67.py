@@ -154,7 +154,7 @@ def test_reactions_working_time_slice67():
         "workingIndicatorView", "R.string.chat_working",
         "formatChatTime", '"HH:mm"', "scrollChatToBottom",
         "TouchFeel.reducedMotion", "smoothScrollTo",
-        "setOnLongClickListener", "chat_bubble_actions_desc",
+        "setOnLongClickListener", "private fun copyChatText",
         "chatMessageTimes", "chatSessionEntries",
     ):
         assert needle in main, needle

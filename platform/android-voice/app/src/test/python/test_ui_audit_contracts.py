@@ -117,7 +117,7 @@ class TestAuditDocument(unittest.TestCase):
         self.assertGreaterEqual(counts.get("working-in-code", 0), 20)
         self.assertEqual(counts.get("mock-only", 0), 3)
         self.assertEqual(counts.get("deferred", 0), 1)
-        self.assertEqual(counts.get("missing", 0), 3)
+        self.assertEqual(counts.get("missing", 0), 2)
 
     def test_all_required_feature_areas_present(self) -> None:
         joined = "\n".join(r[0] + " " + (r[3] if len(r) > 3 else "")

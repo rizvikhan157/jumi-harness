@@ -162,7 +162,7 @@ def test_ready_requires_loaded_model():
     assert "reply.modelLoaded" in render
     for token in (
         "R.string.chat_header_unavailable",
-        "R.string.chat_header_model_missing",
+        "R.string.chat_header_setup_hint",
         "R.string.chat_header_subtitle",
         "R.string.privacy_pulse_unavailable",
         "R.string.privacy_pulse_model_missing",

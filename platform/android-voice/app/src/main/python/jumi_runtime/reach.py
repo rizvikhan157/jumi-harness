@@ -599,6 +599,89 @@ class NullSessionReader(PhoneSessionReader):
                 "needs_user": True}
 
 
+class HostSessionReader(PhoneSessionReader):
+    """On-device own-session host bridge (Kotlin WebView/CookieManager).
+
+    The host performs the HTTPS request with the app's OWN logged-in cookies
+    inside Kotlin, so cookies, tokens and passwords never cross into Python,
+    chat, results, logs or the egress ledger. Only page content + status leave
+    the host, and any credential-shaped field is dropped before it can reach
+    a result. CAPTCHA/human checks always pause with the handoff token; they
+    are never solved or bypassed.
+    """
+
+    _ALLOWED_FIELDS = frozenset({
+        "status", "reason", "html", "text", "title", "page_title", "url",
+        "final_url", "needs_user", "handoff",
+    })
+    _SECRET_FIELD_RE = re.compile(
+        r"(?i)(cookie|authorization|bearer|token|password|passwd|secret|api[_-]?key|set-cookie)"
+    )
+
+    def __init__(self, host: Any = None) -> None:
+        self._host = host
+
+    def open(self, channel: str, action: str, target: str) -> dict[str, Any]:
+        host = self._host
+        if host is None:
+            return {"status": STATUS_LOGIN_REQUIRED, "reason": "not_logged_in",
+                    "needs_user": True}
+        try:
+            raw = host.open(channel, action, target) if hasattr(host, "open") else host(
+                channel, action, target)
+        except Exception:  # noqa: BLE001 - host fault fails closed
+            return {"status": STATUS_UNAVAILABLE, "reason": "session_host_error"}
+        if not isinstance(raw, Mapping):
+            return {"status": STATUS_UNAVAILABLE, "reason": "session_host_bad_reply"}
+        clean: dict[str, Any] = {}
+        for key, value in raw.items():
+            ks = str(key)
+            if ks not in self._ALLOWED_FIELDS or self._SECRET_FIELD_RE.search(ks):
+                continue
+            clean[ks] = value
+        status = str(clean.get("status") or "").strip().lower()
+        page = str(clean.get("html") or clean.get("text") or "").lower()
+        url = str(clean.get("final_url") or clean.get("url") or "").lower()
+        captcha = any(tok in page for tok in ("captcha", "recaptcha", "hcaptcha", "verify you are human"))
+        login = ("type=\"password\"" in page or "name=\"password\"" in page
+                 or "/login" in url or "/signin" in url or "/account/login" in url)
+        if status == "human_check" or (status == STATUS_SUCCESS and captcha):
+            return {"status": "human_check",
+                    "reason": "captcha_pause_handoff_to_user", "handoff": "human_check"}
+        if status == STATUS_LOGIN_REQUIRED or (status == STATUS_SUCCESS and login):
+            return {"status": STATUS_LOGIN_REQUIRED, "reason": "not_logged_in",
+                    "needs_user": True}
+        if status != STATUS_SUCCESS:
+            reason = str(clean.get("reason") or "session_host_unavailable")[:64]
+            return {"status": STATUS_UNAVAILABLE, "reason": reason}
+        out: dict[str, Any] = {"status": STATUS_SUCCESS, "reason": "ok"}
+        if "html" in clean and clean["html"] is not None:
+            out["html"] = str(clean["html"])[:120000]
+        if "text" in clean and clean["text"] is not None:
+            out["text"] = str(clean["text"])[:120000]
+        if url:
+            out["url"] = str(clean.get("final_url") or clean.get("url"))[:500]
+        return out
+
+
+_HOST_SESSION_HOST: Any = None
+
+
+def configure_host_session_reader(host: Any = None) -> dict[str, Any]:
+    """Install the on-device own-session host (or None to restore Null reader)."""
+    global _HOST_SESSION_HOST
+    if host is not None and not callable(getattr(host, "open", None)) and not callable(host):
+        return {"ok": False, "reason": "session_host_not_callable"}
+    _HOST_SESSION_HOST = host
+    return {"ok": True, "configured": host is not None}
+
+
+def get_default_session_reader() -> PhoneSessionReader:
+    if _HOST_SESSION_HOST is not None:
+        return HostSessionReader(_HOST_SESSION_HOST)
+    return NullSessionReader()
+
+
 # ---------------------------------------------------------------------------
 # Channel implementations (phone-native parsers)
 # ---------------------------------------------------------------------------
@@ -2097,7 +2180,7 @@ class ReachService:
     ) -> None:
         self._fetch = fetch if callable(fetch) else _default_fetch
         self._ledger = ledger
-        self._session = session_reader or NullSessionReader()
+        self._session = session_reader or get_default_session_reader()
         self._clock = clock or time.time
         self._timeout_s = float(timeout_s)
         self._max_bytes = int(max_bytes)

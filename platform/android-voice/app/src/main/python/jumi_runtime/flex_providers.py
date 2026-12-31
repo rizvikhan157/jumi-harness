@@ -260,9 +260,11 @@ def _classify_http(http: int, body: dict[str, Any] | None, raw_text: str) -> str
         if "model" in message:
             return "model_not_found"
         return "endpoint_invalid"
+    if http == 429:
+        return "rate_limited"
     if http == 0:
         return "network_failed"
-    if http == 429 or http >= 500:
+    if http >= 500:
         return "network_failed"
     return "endpoint_invalid"
 
@@ -345,9 +347,29 @@ class ProviderAdapter:
             return {"ok": False, "status": "endpoint_invalid", "reason": detail or "endpoint_invalid",
                     "text": "", "usage": {}}
         if err:
-            return {"ok": False, "status": "network_failed", "reason": "network_failed",
+            token = str(err).strip().lower()
+            if "json" in token or "decode" in token or "parse" in token or "malformed" in token:
+                status, reason = "bad_response", "malformed_json"
+            elif "timeout" in token or "timed_out" in token:
+                status, reason = "timeout", "timeout"
+            else:
+                status, reason = "network_failed", (detail or "network_failed")
+            return {"ok": False, "status": status, "reason": reason,
                     "text": "", "usage": {}}
         kind = _classify_http(http, body, str((reply or {}).get("text") or ""))
+        if kind == "rate_limited":
+            retry_after = ""
+            headers = (reply or {}).get("headers") if isinstance(reply, dict) else None
+            if isinstance(headers, dict):
+                for key, value in headers.items():
+                    if str(key).lower() == "retry-after":
+                        retry_after = str(value)[:32]
+            hint = "Provider rate limit. Wait a moment and retry."
+            if retry_after:
+                hint += " Retry-After: " + retry_after + "s"
+            return {"ok": False, "status": "rate_limited", "reason": "rate_limited",
+                    "retry_hint": hint, "retry_after_s": retry_after,
+                    "text": "", "usage": {}}
         if kind != "ok":
             return {"ok": False, "status": kind, "reason": kind, "text": "", "usage": {}}
         text = ""
@@ -388,7 +410,16 @@ class ProviderAdapter:
         if not text.strip():
             return {"ok": False, "status": "endpoint_invalid", "reason": "empty_reply",
                     "text": "", "usage": {}}
-        usage["total_tokens"] = int(usage.get("prompt_tokens", 0)) + int(usage.get("completion_tokens", 0))
+        provider_total = int(usage.get("prompt_tokens", 0)) + int(usage.get("completion_tokens", 0))
+        if provider_total <= 0:
+            # Provider returned no usage numbers: expose only a labeled local
+            # estimate (never invent exact billing).
+            estimate = max(1, len(text) // 4)
+            usage = {"prompt_tokens": 0, "completion_tokens": estimate,
+                     "total_tokens": estimate, "estimated": True}
+        else:
+            usage["total_tokens"] = provider_total
+            usage["estimated"] = False
         return {"ok": True, "status": "connected", "reason": "ok",
                 "text": scrub_text(text), "usage": usage}
 
