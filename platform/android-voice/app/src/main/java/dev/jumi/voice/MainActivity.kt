@@ -705,10 +705,11 @@ class MainActivity : AppCompatActivity() {
         // Track whether the reader is at/near the bottom BEFORE a new bubble
         // is appended, so tall bubbles still scroll when they were at bottom
         // and reading older messages is never yanked away.
-        contentScroll.setOnScrollChangeListener { v, _, _, _, _ ->
-            val child = v.getChildAt(0) ?: return@setOnScrollChangeListener
-            chatNearBottom = child.height <= v.height ||
-                child.height - (v.scrollY + v.height) <= dp(160)
+        contentScroll.setOnScrollChangeListener { view, _, _, _, _ ->
+            val sv = view as? ScrollView ?: return@setOnScrollChangeListener
+            val child = sv.getChildAt(0) ?: return@setOnScrollChangeListener
+            chatNearBottom = child.height <= sv.height ||
+                child.height - (sv.scrollY + sv.height) <= dp(160)
         }
         chatScroll = contentScroll
         TouchFeel.configureScroll(contentScroll)
