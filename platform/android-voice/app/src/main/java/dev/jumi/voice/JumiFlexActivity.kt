@@ -1,5 +1,6 @@
 package dev.jumi.voice
 
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -84,6 +85,7 @@ class JumiFlexActivity : AppCompatActivity() {
 
         root.addView(fieldLabel(getString(R.string.flex_provider_label)))
         providerSpinner = Spinner(this).apply {
+            minimumHeight = dp(48)
             adapter = ArrayAdapter(
                 this@JumiFlexActivity,
                 android.R.layout.simple_spinner_dropdown_item,
@@ -112,6 +114,7 @@ class JumiFlexActivity : AppCompatActivity() {
         root.addView(fieldLabel(getString(R.string.flex_model_label)))
         modelInput = EditText(this).apply {
             hint = getString(R.string.flex_model_hint)
+            minHeight = dp(52)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             textSize = 16f
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
@@ -122,6 +125,7 @@ class JumiFlexActivity : AppCompatActivity() {
         root.addView(fieldLabel(getString(R.string.flex_base_url_label)))
         baseUrlInput = EditText(this).apply {
             hint = getString(R.string.flex_base_url_hint)
+            minHeight = dp(52)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             textSize = 15f
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
@@ -132,6 +136,7 @@ class JumiFlexActivity : AppCompatActivity() {
         root.addView(fieldLabel(getString(R.string.flex_api_key_label)))
         keyInput = EditText(this).apply {
             hint = getString(R.string.flex_api_key_hint)
+            minHeight = dp(52)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             textSize = 16f
             setSingleLine(true)
@@ -143,6 +148,7 @@ class JumiFlexActivity : AppCompatActivity() {
 
         root.addView(fieldLabel(getString(R.string.flex_mode_label)))
         modeSpinner = Spinner(this).apply {
+            minimumHeight = dp(48)
             adapter = ArrayAdapter(
                 this@JumiFlexActivity,
                 android.R.layout.simple_spinner_dropdown_item,
@@ -168,19 +174,28 @@ class JumiFlexActivity : AppCompatActivity() {
         statusView = TextView(this).apply {
             text = getString(R.string.flex_status_idle)
             textSize = 15f
-            setPadding(0, dp(14), 0, dp(10))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             setTextColor(ContextCompat.getColor(context, R.color.jumi_text))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(ContextCompat.getColor(context, R.color.jumi_surface_raised))
+                setStroke(dp(1), ContextCompat.getColor(context, R.color.jumi_border))
+            }
         }
         root.addView(statusView)
+        root.addView(TextView(this).apply { text = ""; height = dp(10) })
 
         testButton = Button(this).apply {
             text = getString(R.string.flex_test_button)
+            minimumHeight = dp(48)
             setOnClickListener { onTestConnectionTapped() }
         }
         root.addView(testButton)
 
         saveAndUseButton = Button(this).apply {
             text = getString(R.string.flex_save_and_use_button)
+            minimumHeight = dp(48)
             isEnabled = false
             setOnClickListener { onSaveAndUseTapped() }
         }
@@ -188,6 +203,7 @@ class JumiFlexActivity : AppCompatActivity() {
 
         removeKeyButton = Button(this).apply {
             text = getString(R.string.flex_remove_key_button)
+            minimumHeight = dp(48)
             setOnClickListener { onRemoveKeyTapped() }
         }
         root.addView(removeKeyButton)

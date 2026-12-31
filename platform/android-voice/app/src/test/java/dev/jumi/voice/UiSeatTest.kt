@@ -1,0 +1,148 @@
+package dev.jumi.voice
+
+import dev.jumi.voice.ui.JumiUiContract
+import java.io.File
+
+/**
+ * Off-device seat for the premium black UI contract (31 Dec 2026).
+ *
+ * Pure-JVM checks of the design contract (touch targets, honest status,
+ * no mascot name, mode feature sets) and source contracts pinning the
+ * chat-shell controls, the contextual Reach toggle, the Flex setup touch
+ * targets and the audit document. No device or visual-parity claim.
+ */
+object UiSeatTest {
+    private var passed = 0
+    private var failed = 0
+
+    private fun check(label: String, condition: Boolean) {
+        if (condition) {
+            passed++
+            println("  ok $label")
+        } else {
+            failed++
+            println("  FAIL $label")
+        }
+    }
+
+    private fun read(path: String): String? = File(path).takeIf { it.isFile }?.readText()
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        // --- touch targets: 44dp minimum, 48dp primary -------------------
+        check("all primary controls meet touch minimums",
+            JumiUiContract.allTargetsValid())
+        check("minimum touch target is 44dp", JumiUiContract.MIN_TOUCH_DP == 44)
+        check("primary buttons are 48dp tall", JumiUiContract.PRIMARY_BUTTON_DP == 48)
+        check("a 40dp control is rejected",
+            !JumiUiContract.meets(JumiUiContract.TouchTarget("tiny", 48, 40)))
+        check("a 44dp secondary control passes",
+            JumiUiContract.meets(JumiUiContract.TouchTarget("ok", 44, 44)))
+        check("a 44dp primary control is rejected",
+            !JumiUiContract.meets(JumiUiContract.TouchTarget("p", 48, 44, true)))
+
+        // --- honest status never lies ------------------------------------
+        check("ready needs runtime and model",
+            JumiUiContract.canShowReady(true, true) &&
+                !JumiUiContract.canShowReady(true, false) &&
+                !JumiUiContract.canShowReady(false, true))
+        check("READY with missing model becomes Unavailable",
+            JumiUiContract.honestLabel(
+                JumiUiContract.StatusKind.READY, runtimeAvailable = true,
+                modelAvailable = false,
+            ) == "Unavailable")
+        check("READY with runtime down becomes Unavailable",
+            JumiUiContract.honestLabel(
+                JumiUiContract.StatusKind.READY, runtimeAvailable = false,
+                modelAvailable = true,
+            ) == "Unavailable")
+        check("READY with both available shows Ready",
+            JumiUiContract.honestLabel(
+                JumiUiContract.StatusKind.READY, runtimeAvailable = true,
+                modelAvailable = true,
+            ) == "Ready")
+        check("loading / error labels honest",
+            JumiUiContract.honestLabel(JumiUiContract.StatusKind.LOADING, true, true) == "Loading" &&
+                JumiUiContract.honestLabel(JumiUiContract.StatusKind.ERROR, true, true) == "Error" &&
+                JumiUiContract.honestLabel(JumiUiContract.StatusKind.UNAVAILABLE, true, true) == "Unavailable")
+
+        // --- mode sets: Reach Coworker-only, Codes tools separate --------
+        check("exactly two mode surfaces", JumiUiContract.SURFACES.size == 2)
+        check("Coworker allows Reach", JumiUiContract.reachAllowed("coworker"))
+        check("Codes never offers Reach", !JumiUiContract.reachAllowed("codes"))
+        check("unknown mode falls back to Coworker surface",
+            JumiUiContract.surface("weird") == JumiUiContract.COWORKER)
+        check("Coworker carries Reach tools",
+            JumiUiContract.COWORKER.tools.containsAll(
+                listOf("reach_search", "reach_read", "reach_transcript")))
+        check("Codes carries no Reach tools",
+            JumiUiContract.CODES.tools.none { it.startsWith("reach_") })
+        check("Codes carries its own pocket tools",
+            JumiUiContract.CODES.codesTools && !JumiUiContract.COWORKER.codesTools)
+        check("product name stays Jumi Harness",
+            JumiUiContract.PRODUCT_NAME == "Jumi Harness")
+
+        // --- no mascot names ---------------------------------------------
+        check("no Zozo/Grok mascot names allowed",
+            JumiUiContract.isForbiddenMascot("Zozo") &&
+                JumiUiContract.isForbiddenMascot(" grok ") &&
+                !JumiUiContract.isForbiddenMascot("Jumi"))
+        val strings = read("app/src/main/res/values/strings.xml") ?: ""
+        val main = read("app/src/main/java/dev/jumi/voice/MainActivity.kt") ?: ""
+        val mainCode = main.lines().filterNot { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")
+        }.joinToString("\n")
+        val lowUi = (strings + "\n" + mainCode).lowercase()
+        check("UI carries no Zozo/Grok strings", !lowUi.contains("zozo") && !lowUi.contains("grok"))
+        check("UI has no mascot input row",
+            !main.contains("agentMascotInput") && !main.contains("agent_mascot_hint"))
+        check("no mascot strings remain in app strings",
+            !strings.lowercase().contains("mascot") && !strings.lowercase().contains("sparklet"))
+
+        // --- wiring contract complete ------------------------------------
+        check("every chat-home control has wiring",
+            JumiUiContract.wiringComplete() && JumiUiContract.CHAT_HOME_CONTROLS.size >= 9)
+
+        // --- source contracts: premium shell controls --------------------
+        check("menu button stays 48dp",
+            main.contains("FrameLayout.LayoutParams(dp(48), dp(48))"))
+        check("privacy pulse meets touch minimum",
+            main.contains("minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)"))
+        check("composer pill uses the 44dp minimum",
+            main.contains("minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)"))
+        check("composer keeps plus -> pill -> input -> mic -> call -> send",
+            main.indexOf("composer.addView(plusButton)") > 0 &&
+                main.indexOf("composer.addView(modelPillButton") >
+                main.indexOf("composer.addView(plusButton)") &&
+                main.indexOf("composer.addView(chatInput)") >
+                main.indexOf("composer.addView(modelPillButton") &&
+                main.indexOf("composer.addView(micButton)") >
+                main.indexOf("composer.addView(chatInput)") &&
+                main.indexOf("composer.addView(callButton)") >
+                main.indexOf("composer.addView(micButton)") &&
+                main.indexOf("composer.addView(sendButton)") >
+                main.indexOf("composer.addView(callButton)"))
+        check("attach menu is Coworker-only Reach toggle",
+            main.contains("currentMode == JumiMode.COWORKER") &&
+                main.contains("toggleReachFromComposer") &&
+                main.contains("JumiReach.setEnabled"))
+        check("mascot field removed from UI, backend variant constant only",
+            main.contains("val variant = DEFAULT_AGENT_VARIANT") &&
+                main.contains("DEFAULT_AGENT_VARIANT = \"sparklet-dot\""))
+        val flex = read("app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt") ?: ""
+        check("Flex setup controls are at least 48dp",
+            Regex("minimumHeight = dp\\(48\\)").findAll(flex).count() >= 3)
+        check("Flex setup fields are at least 52dp",
+            Regex("minHeight = dp\\(52\\)").findAll(flex).count() >= 3)
+        val docs = read("../../docs/JUMI_UI_AUDIT.md") ?: ""
+        check("audit doc exists with inventory and wiring map",
+            docs.contains("## Feature inventory") &&
+                docs.contains("## UI-to-backend wiring map"))
+
+        println("ui seat: passed=$passed failed=$failed")
+        if (failed > 0) {
+            kotlin.system.exitProcess(1)
+        }
+    }
+}

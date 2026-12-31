@@ -379,7 +379,6 @@
     <string name="agent_setup_intro">Your specialists inside Jumi. Main Jumi stays in charge; every specialist passes the same permission gate.</string>
     <string name="agent_name_hint">Agent name, e.g. Sona</string>
     <string name="agent_role_hint">Role: voice, memory, file, photo, browser or chat</string>
-    <string name="agent_mascot_hint">Sparklet: sparklet-dot, sparklet-ring, sparklet-kite or sparklet-wave</string>
     <string name="agent_tasks_hint">Tasks for this role, comma separated</string>
     <string name="agent_instruction_hint">Instruction for this agent (optional)</string>
     <string name="agent_id_hint">Agent id for update, e.g. agent-1</string>

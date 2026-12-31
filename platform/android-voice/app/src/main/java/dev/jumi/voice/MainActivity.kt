@@ -33,6 +33,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import dev.jumi.voice.flex.FlexModel
 import dev.jumi.voice.flex.FlexUiModel
+import dev.jumi.voice.ui.JumiUiContract
 import dev.jumi.voice.shell.CoworkerProgress
 import dev.jumi.voice.shell.JumiMode
 import dev.jumi.voice.shell.JumiModeBarView
@@ -162,7 +163,6 @@ class MainActivity : AppCompatActivity() {
     // role/tasks/instruction/on-off, persisted via the bridge.
     private lateinit var agentNameInput: EditText
     private lateinit var agentRoleInput: EditText
-    private lateinit var agentMascotInput: EditText
     private lateinit var agentTasksInput: EditText
     private lateinit var agentInstructionInput: EditText
     private lateinit var agentIdInput: EditText
@@ -755,6 +755,9 @@ class MainActivity : AppCompatActivity() {
             val padH2 = dp(10)
             val padV2 = dp(6)
             setPadding(padH2, padV2, padH2, padV2)
+            minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)
+            minWidth = dp(JumiUiContract.MIN_TOUCH_DP)
+            gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
@@ -962,7 +965,7 @@ class MainActivity : AppCompatActivity() {
             minWidth = 0
             minimumWidth = 0
             minHeight = 0
-            minimumHeight = dp(40)
+            minimumHeight = dp(JumiUiContract.MIN_TOUCH_DP)
             val padH = dp(12)
             setPadding(padH, dp(6), padH, dp(6))
             layoutParams = LinearLayout.LayoutParams(
@@ -1208,19 +1211,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Plus: attachment menu over the existing pickers/screens. Camera is honestly unavailable. */
+    /** Coworker-only contextual Reach toggle label (default ON). */
+    private fun reachToggleMenuLabel(): String = getString(
+        R.string.reach_toggle_label,
+        getString(
+            if (JumiReach.isEnabled(this)) R.string.reach_toggle_on
+            else R.string.reach_toggle_off
+        )
+    )
+
+    private fun toggleReachFromComposer() {
+        val next = !JumiReach.isEnabled(this)
+        JumiReach.setEnabled(this, next)
+        updateReachToggleLabel()
+        Toast.makeText(this, reachToggleMenuLabel(), Toast.LENGTH_SHORT).show()
+    }
+
     private fun showAttachMenu(anchor: View) {
+        // Contextual + menu. Reach is Coworker-only; Codes keeps its own tools.
+        val coworker = currentMode == JumiMode.COWORKER
+        val labels = mutableListOf<String>()
+        if (coworker) labels.add(reachToggleMenuLabel())
+        labels.add(getString(R.string.attach_photos))
+        labels.add(getString(R.string.attach_camera_unavailable))
+        labels.add(getString(R.string.attach_files))
+        labels.add(getString(R.string.attach_github_import))
+        labels.add(getString(R.string.attach_share_project))
         AlertDialog.Builder(this)
             .setTitle(R.string.attach_title)
-            .setItems(
-                arrayOf(
-                    getString(R.string.attach_photos),
-                    getString(R.string.attach_camera_unavailable),
-                    getString(R.string.attach_files),
-                    getString(R.string.attach_github_import),
-                    getString(R.string.attach_share_project)
-                )
-            ) { _, which ->
-                when (which) {
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (coworker && which == 0) {
+                    toggleReachFromComposer()
+                    return@setItems
+                }
+                when (if (coworker) which - 1 else which) {
                     0 -> photoPicker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
@@ -3368,10 +3392,14 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    // No mascot UI: the backend keeps a plain metadata variant id only
+    // (never shown as a character or replacement mascot anywhere in the app).
+    private val DEFAULT_AGENT_VARIANT = "sparklet-dot"
+
     private fun addAgentFromInputs() {
         val name = agentInputText(agentNameInput)
         val role = agentInputText(agentRoleInput)
-        val variant = agentInputText(agentMascotInput)
+        val variant = DEFAULT_AGENT_VARIANT
         val tasks = agentInputText(agentTasksInput)
         val instruction = agentInputText(agentInstructionInput)
         Thread {
@@ -3386,7 +3414,7 @@ class MainActivity : AppCompatActivity() {
         val agentId = agentInputText(agentIdInput)
         val name = agentInputText(agentNameInput)
         val role = agentInputText(agentRoleInput)
-        val variant = agentInputText(agentMascotInput)
+        val variant = DEFAULT_AGENT_VARIANT
         val tasks = agentInputText(agentTasksInput)
         val instruction = agentInputText(agentInstructionInput)
         Thread {
@@ -5470,7 +5498,6 @@ class MainActivity : AppCompatActivity() {
         }
         agentNameInput = agentInput(R.string.agent_name_hint)
         agentRoleInput = agentInput(R.string.agent_role_hint)
-        agentMascotInput = agentInput(R.string.agent_mascot_hint)
         agentTasksInput = agentInput(R.string.agent_tasks_hint)
         agentInstructionInput = agentInput(R.string.agent_instruction_hint)
         agentIdInput = agentInput(R.string.agent_id_hint)
@@ -6580,7 +6607,6 @@ class MainActivity : AppCompatActivity() {
         rows.addView(agentIntroText)
         rows.addView(agentNameInput)
         rows.addView(agentRoleInput)
-        rows.addView(agentMascotInput)
         rows.addView(agentTasksInput)
         rows.addView(agentInstructionInput)
         rows.addView(agentIdInput)

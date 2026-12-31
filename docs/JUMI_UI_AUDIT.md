@@ -1,0 +1,173 @@
+# Jumi UI/UX architecture audit + premium black shell (31 Dec 2026)
+
+Read-only audit of the live `feat/jumi-beast-architecture` tree first, then a
+pure-black premium shell built ONLY from audited, already-seated backend
+features. Product name stays **Jumi Harness**; v0-by-Vercel is feel/pattern
+only (spacing, calm hierarchy, soft radii, smooth states) — no third-party
+branding, assets or copy. No mascot character anywhere in the UI (Zozo or a
+replacement).
+
+## Audit verdict counts
+
+Status vocabulary: `working-in-code`, `mock-only`, `deferred`, `missing`,
+`broken`, `dead-button`, `fake-status`.
+
+Audit verdicts: working-in-code=29, mock-only=3, deferred=1, missing=3, broken=0, dead-button=0, fake-status=0.
+
+No broken controls, no dead buttons and no fake-status surfaces were found:
+every visible control either calls a real handler or states honest
+unavailable (the camera attach row, unavailable runtime/model statuses,
+unconfigured search-web, missing on-device model).
+
+## Feature inventory
+
+| Area | Status | Evidence in code | Notes |
+| --- | --- | --- | --- |
+| Coworker \| Codes mode toggle (shared core, separate tool sets, persisted) | working-in-code | `shell/JumiMode.kt`, `shell/JumiModeBarView.kt`, `JumiShell`, `MainActivity.onModeSelectedFromBar`; seat `ShellModeBarSeatTest` + slice66 tests | 48dp segments, saved mode, state preserved across switch |
+| Chat composer (+ menu, text input, mic, call/voice, send) | working-in-code | `MainActivity` composer row; `test_product_recovery`, `test_flex_providers` | + menu is Coworker-aware; camera row honest-unavailable |
+| Model pill + "Choose a model" sheet (exactly 2 rows, checkmark + Done persist) | working-in-code | `FlexUiModel.kt`, `MainActivity.showModelPickerSheet`, `FlexPrefs`; `FlexSeatTest`, `test_flex_providers` | Jumi^2 Default then Jumi Flex; presets never in the picker |
+| Jumi Flex setup (6 presets, free model field, endpoint safety) | working-in-code | `JumiFlexActivity.kt`, `flex_providers.py`; `test_flex_providers` | Generic custom base URL; honest endpoint_invalid/model_not_found |
+| Flex API key custody (Keystore AES-GCM, blank keeps, remove deletes) | working-in-code | `FlexTokenStore.kt`; `test_flex_providers` secret scan | Key never in prefs/log/preview/ledger/repo |
+| Flex test connection (tap-only, honest status) + Save & use | working-in-code | `JumiFlexActivity.onTestConnectionTapped` / `onSaveAndUseTapped`; `test_flex_providers` | Save & use only after connected for same signature |
+| Flex Off/Ask/Auto + caps + payload preview/redaction | working-in-code | `flex_providers.py` (`flex_route_and_attempt`), tests | Ask preview lists blocked/redacted files; Auto cap → budget_exceeded |
+| Flex live LLM API call (real network boundary) | mock-only | `FlexService.complete`, `FlexHttpTransport`; mock transports only in CI | Live provider call not run in CI |
+| Reach default-ON in Coworker (3 read-only tools, toggle off removes tools) | working-in-code | `reach.py`, `tool_registry.py`, `policy.py`; `test_jumi_reach` | Off → 0 calls, tools removed; Codes tool set unchanged |
+| Reach channels: web/GitHub/YouTube/Bilibili/V2EX (search/read/transcript) | working-in-code | `reach.py` channel classes; `test_jumi_reach` | Mock fetch proofs; honest unavailable transcripts |
+| Reach login channels (own-session fallback + login guide + CAPTCHA pause) | working-in-code | `reach.py` `_LoginChannelBase`, `PhoneSessionReader`; tests | NullSessionReader → honest login_required + guide |
+| Reach experimental channels (Facebook/Instagram) | working-in-code | `reach.py` classes; tests | Honest unavailable `layout_or_login_blocked` when blocked |
+| Reach live network fetch (real scraping boundary) | mock-only | `_default_fetch` via validated https opener; mock transports in CI | No live scrape run in CI |
+| Reach phone-session host wiring (Kotlin hidden-screen → PhoneSessionReader) | missing | bridge default `NullSessionReader`; `phone_control` hidden session exists separately | Login channels stay honest `login_required` on device until this host reader is wired |
+| Voice entry tile / assistant session / light PiP + entry policy | working-in-code | `JumiTileService.kt`, `JumiVoiceEntry.kt`, `JumiVoiceEntryActivity.kt`, `voiceentry/JumiVoiceEntryPolicy.kt`; `VoiceEntrySeatTest` + tests | No MainActivity first screen; denial stops honestly |
+| TinyASR pack registry / download-on-demand / size+sha verify / lazy one pack | working-in-code | `tinyasr_packs.py`, `voice_pack_manager.py`; `test_voice_entry_and_tinyasr`, `test_voice_pack_auto` | Packs not bundled; fail-closed missing/corrupt |
+| TinyASR native engine (arm64 build + host decode) | working-in-code | `rust/jumi-tinyasr`, CI native job + APK verify | Device latency not claimed |
+| Hidden screens + multi-agent lanes / parallel specialists | working-in-code | `hidden_sessions.py`, `coworker_auto.py`, `agent_team.py`, `hidden_screen_parallel` tests | Never relabels main display as hidden |
+| Fast local tools without model/API + kill switch | working-in-code | `fast_actions.py`, `Android bridge`; `test_fast_actions` | Allowlist + lock gate |
+| Plan → diff preview → permission gate → test → postcondition verify | working-in-code | `orchestrator.py`, `pocket_runtime/codeloop.py`, `security.py`; domain tests | API/Reach answers are proposals only |
+| secretfree redaction + key-free egress ledger | working-in-code | `pocket_runtime/secretfree.py`, `pocket_runtime/egress.py`; `reach`/`flex` tests | Ledger records metadata only |
+| Pocket Runtime Codes (clone, index, project rules, plan loop, hunk diff, undo) | working-in-code | `pocket_runtime/*`, `PocketRuntimeActivity.kt`; pocket tests | Codes-only feature set |
+| Pocket isolated runner (isolatedProcess, Binder handoff) | working-in-code | `PocketIsolatedRunnerService`, `pocket_isolated_runner` tests | Honest unavailable off-device |
+| Pocket CI hookup (GitHub Actions client) | mock-only | `pocket_runtime/ci_hookup.py`; mock client tests | Live GitHub API with token not run in CI |
+| Pocket preview + dependency plan (fail-closed limits, cleanup) | working-in-code | `pocket_runtime/dynamic_preview.py`; tests | Honest unavailable missing runner/preview |
+| Pocket rename/refactor (multi-file preview, per-file approve, undo) | working-in-code | `pocket_runtime/refactor.py`; tests | Stale base/ambiguous refs stop and ask |
+| Bundled skills (lazy load, off toggle, rollback, catalog install) | working-in-code | `skills.py`, `bundled_skills`, harness skill tests | Off toggle + rollback wired |
+| Web Design Reviewer skill | deferred | Skill catalog + notes/tests | Deferred by owner; not offered as working |
+| Jumi Network / pairing / relay / groups / shared projects | working-in-code | `network*.py`, `relay_transport.py`, `SharedProjectsActivity.kt`, `RelayTokenStore.kt`; tests | Keystore relay token custody |
+| Phone control (accessibility, SafetyGate, distraction, hidden display) | working-in-code | `phone_control/*`, `phonecontrol/*`; safety/gate tests | Permission gate + SafetyGate, fail-closed |
+| Settings/details destinations (notices, projects, pocket, Live View, phone control, memory, permissions) | working-in-code | `MainActivity` details panel; recovery/UI tests | Every row opens a real screen or real state |
+| First-entry permissions guide straight to exact settings | working-in-code | `maybeShowFirstLaunchSetup`, permission panel; product recovery tests | Asks mic only on tap; deep-links settings |
+| Privacy Pulse + honest runtime/model unavailable states | working-in-code | `privacyPulse` (`refresh` live state), `JumiUiContract.honestLabel`; tests | Never shows Ready while runtime/model missing |
+| On-device Jumi-1 LLM runner + weights | missing | `on_device_llm.py` honest empty slot; no runner/weights | Slot installed, answers honestly; no fake model |
+| describe-photo vision tool | missing | `specialist_executor.UNMAPPED_TASK_REASONS` | Honest unavailable; no vision provider seated |
+| Zozo / replacement mascot character in app UI | working-in-code | `JumiUiContract.isForbiddenMascot`; UI audit tests | Zozo removed earlier; roster mascot input removed from UI this task (backend metadata id only, never shown) |
+
+## Gaps found (honest list)
+
+1. Reach login-channel host reader is not wired from the Kotlin hidden-screen
+   session into Python `PhoneSessionReader`; those channels honestly return
+   `login_required` + login guide on device today (never fake data).
+2. Flex live provider calls and Reach live network fetch are only exercised
+   with mock transports in CI (real paths exist: validated HTTPS opener /
+   stdlib transport).
+3. Pocket CI hookup live GitHub API and live headless-Chrome preview proof
+   depend on runner/token availability; missing runner is honest-unavailable.
+4. On-device Jumi-1 LLM runner/weights are absent; describe-photo vision tool
+   is absent (both honest-unavailable).
+5. Web Design Reviewer skill stays deferred.
+6. Flex cost cap uses locally counted tokens/time unless provider usage is
+   returned; no invented cost is shown.
+
+## UI-to-backend wiring map
+
+Every visible control on the chat/Coworker home, the Flex setup screen, the
+voice entry surface and the Codes surface. `wired` = handler exists in code;
+`honest-unavailable` = control states a clear unavailable reason instead of
+pretending.
+
+| Control | File | Handler | Status |
+| --- | --- | --- | --- |
+| headerMenuButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showDetails() | wired |
+| modeBar | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onModeSelectedFromBar | wired |
+| privacyPulse | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showPrivacyPulse() | wired |
+| plusButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showAttachMenu | wired |
+| modelPillButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showModelPickerSheet | wired |
+| micButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | startSpeechInput | wired |
+| callButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onTestVoice | wired |
+| sendButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | sendChat() | wired |
+| attachPhotoRow | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | photoPicker.launch( | wired |
+| attachCameraRow | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | attach_camera_unavailable_detail | honest-unavailable |
+| attachFilesRow | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | importFilePicker.launch( | wired |
+| attachGithubImportRow | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenPocketRuntime() | wired |
+| attachShareProjectRow | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenSharedProjects() | wired |
+| reachAttachToggle | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | toggleReachFromComposer | wired |
+| reachToggleButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | JumiReach.setEnabled | wired |
+| flexSetupButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | JumiFlexActivity | wired |
+| secureInputSubmit | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | submitSecureInputFromSheet() | wired |
+| confirmButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | runChatContinuation(true, token) | wired |
+| declineButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | runChatContinuation(false, token) | wired |
+| homeToggleButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | toggleHome() | wired |
+| detailsSearchButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showDetailsSearch(searchInput.text.toString()) | wired |
+| detailsMediaButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showDetailsSegment("media") | wired |
+| detailsFilesButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showDetailsSegment("files") | wired |
+| detailsLinksButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showDetailsSegment("links") | wired |
+| detailsGoalsButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | showHomeSection() | wired |
+| detailsThemeButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | detailsThemeStatusText.visibility = View.VISIBLE | wired |
+| noticesButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenNotices() | wired |
+| sharedProjectsButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenSharedProjects() | wired |
+| pocketButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenPocketRuntime() | wired |
+| copilotButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenCopilotLive() | wired |
+| phoneControlButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onOpenPhoneControl() | wired |
+| memoryInspectButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onMemoryInspect() | wired |
+| memoryDeleteFirstButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onMemoryDeleteFirst() | wired |
+| allowOnceButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onAllowTemplate("once", null) | wired |
+| revokeButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | onRevokeTemplate() | wired |
+| agentAddButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | addAgentFromInputs() | wired |
+| agentUpdateButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | updateAgentFromInputs() | wired |
+| coworkerPauseButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | controlCoworkerTasks("pause") | wired |
+| coworkerStopButton | platform/android-voice/app/src/main/java/dev/jumi/voice/MainActivity.kt | controlCoworkerTasks("cancel") | wired |
+| modeSegmentCoworker | platform/android-voice/app/src/main/java/dev/jumi/voice/shell/JumiModeBarView.kt | choose(mode) | wired |
+| modeSegmentCodes | platform/android-voice/app/src/main/java/dev/jumi/voice/shell/JumiModeBarView.kt | choose(mode) | wired |
+| flexProviderPicker | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | FLEX_PRESET_LABELS | wired |
+| flexModelField | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | flex_model_hint | wired |
+| flexTestButton | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | flexTest( | wired |
+| flexSaveAndUseButton | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | flexSaveAndUse( | wired |
+| flexRemoveKeyButton | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | FlexTokenStore.clear | wired |
+| flexModePicker | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiFlexActivity.kt | flexSetMode | wired |
+| voiceEntryApproveButton | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiVoiceEntryActivity.kt | approvePending() | wired |
+| voiceEntryDeclineButton | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiVoiceEntryActivity.kt | declinePending() | wired |
+| voiceEntryGrantMic | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiVoiceEntryActivity.kt | voice_entry_no_mic | honest-unavailable |
+| voiceTile | platform/android-voice/app/src/main/java/dev/jumi/voice/JumiTileService.kt | JumiVoiceEntry.requestFromTile | wired |
+| codesRejectAll | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | rejectAll | wired |
+| codesAcceptAll | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | acceptAll | wired |
+| codesUndo | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | undoBtn | wired |
+| codesRejectChange | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | rejectBtn | wired |
+| codesAcceptChange | platform/android-voice/app/src/main/java/dev/jumi/voice/pocketruntime/PocketRuntimeActivity.kt | acceptBtn | wired |
+| runtimeUnavailableStatus | platform/android-voice/app/src/main/java/dev/jumi/voice/ui/JumiUiContract.kt | honestLabel | honest-unavailable |
+
+## What was rebuilt this task
+
+- Pure-black premium shell polish kept conservative on the existing wired
+  surfaces: chat-first home with a calm 64dp header, larger 44dp+ trust pill
+  and model pill (48dp primary buttons unchanged), generous spacing and soft
+  rounded sheets/cards, no developer dump on the chat surface.
+- Contextual Reach toggle: Coworker-only `Reach: On/Off` row inside the "+"
+  attach menu (Codes never shows it), plus the existing settings toggle
+  (`Reach: On/Off`, default ON). No setup step anywhere.
+- Model pill beside "+" opens the exact 2-row sheet (`Jumi^2` Default, then
+  `Jumi Flex`); Jumi Flex setup restyled with 52dp fields, 48dp primary
+  buttons and a rounded status card.
+- Removed the roster mascot input from the app UI: no Zozo, no replacement
+  mascot character; backend keeps a plain metadata variant id (`sparklet-dot`)
+  that is never shown as a character.
+- `JumiUiContract`: pure-Kotlin contract for touch targets (44dp minimum,
+  48dp primary), mode feature/tool sets (Reach Coworker-only), honest
+  status labels (READY only when runtime AND model are available) and the
+  chat-home wiring table; verified by `UiSeatTest` in CI.
+- Honest statuses unchanged and enforced: loading / ready / unavailable /
+  error come from real runtime state; unwired surfaces (Reach phone-session
+  host, Jumi-1 runner, describe-photo, Web Design Reviewer) stay
+  honest-unavailable/deferred.
+
+## Limits
+
+Code/CI only: no phone/device test, no live API run, no live scrape, no
+benchmark or visual-parity claim.

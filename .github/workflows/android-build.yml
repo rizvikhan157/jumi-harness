@@ -263,6 +263,20 @@ jobs:
             -include-runtime -d /tmp/flex_seat.jar 2>&1 | tee /tmp/flex_seat.log
           java -jar /tmp/flex_seat.jar 2>&1 | tee -a /tmp/flex_seat.log
 
+      # Premium UI seat (31 Dec 2026): pure-JVM checks of the UI contract
+      # (44dp minimum / 48dp primary touch targets, honest READY gating,
+      # Reach Coworker-only mode sets, no mascot names, wiring table) plus
+      # source contracts for the composer shell, contextual Reach toggle,
+      # Flex setup touch targets and the audit document. No device claim.
+      - name: Premium UI seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/ui/JumiUiContract.kt \
+            app/src/test/java/dev/jumi/voice/UiSeatTest.kt \
+            -include-runtime -d /tmp/ui_seat.jar 2>&1 | tee /tmp/ui_seat.log
+          java -jar /tmp/ui_seat.jar 2>&1 | tee -a /tmp/ui_seat.log
+
       # Mika seat (2026-12-20): the seated upstream display-math files are
       # pure JVM Kotlin (no Android imports), so they are pinned here
       # off-device like the normaliser. DisplayFrame/A11yNodes/FrameFreshness
