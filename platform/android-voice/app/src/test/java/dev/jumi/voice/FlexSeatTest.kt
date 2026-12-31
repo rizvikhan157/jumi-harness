@@ -130,8 +130,10 @@ object FlexSeatTest {
         val pillAt = main.indexOf("composerTop.addView(modelPillButton")
         val plusAt = main.indexOf("composerRow.addView(plusButton)", pillAt)
         val inputAt = main.indexOf("composerRow.addView(chatInput)", plusAt)
-        check("model pill added right after + and before text input",
-            plusAt >= 0 && pillAt > plusAt && inputAt > pillAt)
+        // Two-line composer: pill chip row sits above the input row; the
+        // input row keeps + -> input -> mic -> call -> send.
+        check("model pill chip row sits above + and text input",
+            pillAt >= 0 && plusAt > pillAt && inputAt > plusAt)
         val micAt = main.indexOf("composerRow.addView(micButton)", inputAt)
         val callAt = main.indexOf("composerRow.addView(callButton)", micAt)
         val sendAt = main.indexOf("composerRow.addView(sendButton)", callAt)
