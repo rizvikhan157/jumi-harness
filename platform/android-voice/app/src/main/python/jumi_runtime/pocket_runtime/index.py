@@ -6,11 +6,14 @@ query paths and symbols without re-reading the whole workspace.
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import io
 import json
 import os
 import re
 import tempfile
+import tokenize
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +21,7 @@ SKIP_DIRS = frozenset({".git", ".tmp", "node_modules", "__pycache__", ".venv", "
 MAX_FILES = 5000
 MAX_SCAN_BYTES = 256 * 1024
 MAX_SYMBOLS_PER_FILE = 200
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 MAX_REFS_PER_FILE = 20
 MAX_REFERENCES = 4000
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
@@ -178,6 +181,20 @@ def _entry_points(files: list[str], root: Path) -> list[dict[str, str]]:
 
 
 def _extract_symbols(rel: str, language: str, text: str) -> list[dict[str, Any]]:
+    if language == "Python":
+        try:
+            tree = ast.parse(text, filename=rel)
+        except (SyntaxError, ValueError, RecursionError):
+            pass  # Incomplete files still get the lightweight fallback below.
+        else:
+            nodes = sorted(
+                (node for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))),
+                key=lambda node: (node.lineno, node.col_offset),
+            )
+            return [{"name": node.name, "line": node.lineno,
+                     "kind": "class" if isinstance(node, ast.ClassDef) else "function"}
+                    for node in nodes[:MAX_SYMBOLS_PER_FILE]]
     patterns = _SYMBOL_PATTERNS.get(language)
     if not patterns:
         return []
@@ -235,25 +252,36 @@ def _scan_text(full: Path) -> str:
     return raw.decode("utf-8", errors="ignore")
 
 
-def _extract_references(text: str, known_names: dict[str, str], own_names: set[str]) -> list[dict[str, Any]]:
+def _extract_references(text: str, known_names: dict[str, str], own_names: set[str],
+                        language: str = "") -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if len(line) > 400:
+    def identifiers():
+        if language == "Python":
+            try:
+                for token in tokenize.generate_tokens(io.StringIO(text).readline):
+                    if token.type == tokenize.NAME:
+                        yield token.start[0], token.string
+                return
+            except (tokenize.TokenError, IndentationError, SyntaxError):
+                return
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if len(line) <= 400:
+                for match in _IDENT_RE.finditer(line):
+                    yield lineno, match.group(0)
+
+    for lineno, ident in identifiers():
+        if ident in own_names or ident in _REF_STOPWORDS:
             continue
-        for match in _IDENT_RE.finditer(line):
-            ident = match.group(0)
-            if ident in own_names or ident in _REF_STOPWORDS:
-                continue
-            if ident not in known_names:
-                continue
-            key = (ident, lineno)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({"name": ident, "line": lineno})
-            if len(out) >= MAX_REFS_PER_FILE:
-                return out
+        if ident not in known_names:
+            continue
+        key = (ident, lineno)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"name": ident, "line": lineno})
+        if len(out) >= MAX_REFS_PER_FILE:
+            return out
     return out
 
 
@@ -339,7 +367,7 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         refs = entry.get("references")
         if refs is None or not references_cache_ok:
             own_names = {str(s.get("name") or "") for s in entry.get("symbols", [])}
-            refs = _extract_references(_scan_text(root / rel), definitions, own_names)
+            refs = _extract_references(_scan_text(root / rel), definitions, own_names, entry["language"])
             entry["references"] = refs
         for ref in refs:
             if len(references) >= MAX_REFERENCES:

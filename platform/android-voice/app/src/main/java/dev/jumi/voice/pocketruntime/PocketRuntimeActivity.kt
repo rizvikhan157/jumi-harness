@@ -1279,8 +1279,14 @@ class PocketRuntimeActivity : Activity() {
             executor.execute {
                 val reply = transport.pocketSearchFiles(wid, query)
                 runOnUiThread {
-                    diffText.text = if (reply.ok) parseStringArray(reply.filesJson).joinToString("\n")
-                    else "Blocked: ${reply.reason}"
+                    if (reply.ok) {
+                        val files = parseStringArray(reply.filesJson)
+                        populateFileTree(files)
+                        diffText.text = if (files.isEmpty()) "No matching files."
+                        else "${files.size} matching files. Tap a file in the tree to open it."
+                    } else {
+                        diffText.text = "Blocked: ${reply.reason}"
+                    }
                 }
             }
         }
