@@ -2534,7 +2534,7 @@ class PocketRuntimeService:
         relevant = select_relevant_files(
             index_data,
             instruction,
-            lambda rel: self.read_file(workspace_id, rel, max_bytes=256 * 1024),
+            lambda rel: self.read_file(workspace_id, rel, max_bytes=512 * 1024),
             max_files=max_files,
         )
         # Project rules come from the repository (untrusted data): bounded text only,
@@ -2615,12 +2615,67 @@ class PocketRuntimeService:
             if ctx["reads"] >= 2:
                 raise ValueError("read_budget_exhausted")
             rel = args["relative_path"]
-            content, digest = self.read_file(workspace_id, rel, max_bytes=256 * 1024)
+            content, digest = self.read_file(workspace_id, rel, max_bytes=512 * 1024)
             ctx["reads"] += 1
-            ctx["extra_reads"].append(RelevantFile(rel, content[:8000], digest))
-            return {"relative_path": rel, "sha256": digest, "characters": len(content)}
+            start = args.get("start_line", 1)
+            lines = content.splitlines(keepends=True)
+            if start > max(1, len(lines)):
+                raise ValueError("start_line_out_of_range")
+            excerpt = "".join(lines[start - 1:start - 1 + args.get("line_count", 400)])[:8000]
+            partial = start != 1 or excerpt != content
+            ctx["extra_reads"].append(RelevantFile(rel, excerpt, digest, truncated=partial, start_line=start))
+            return {"relative_path": rel, "sha256": digest, "characters": len(content),
+                    "start_line": start, "truncated": partial}
+
+        def require_complete_file(rel: str) -> None:
+            seen = [item for item in [*relevant, *ctx["extra_reads"]] if item.relative_path == rel]
+            if seen and all(item.truncated for item in seen):
+                raise ValueError("partial_file_use_propose_segment")
+
+        def handle_segment(args: dict[str, Any]) -> dict[str, Any]:
+            rel = args["relative_path"]
+            content, _ = self.read_file(workspace_id, rel, max_bytes=512 * 1024)
+            replacement = replace_segment(content, args["old_text"], args["replacement_text"])
+            entry = build_entry(rel, replacement, args.get("explanation") or "")
+            store_entries([entry])
+            return {"relative_path": rel, "old_sha256": entry["old_sha256"],
+                    "new_sha256": entry["new_sha256"], "diff_characters": entry["diff_characters"]}
+
+        def replace_segment(content: str, old: str, new: str) -> str:
+            pos = content.find(old)
+            if pos < 0 or content.find(old, pos + 1) >= 0:
+                raise ValueError("segment_missing_or_ambiguous")
+            return content.replace(old, new, 1)
+
+        def handle_segments(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                edits = json.loads(args["edits_json"])
+            except ValueError as exc:
+                raise ValueError("invalid_segments_json") from exc
+            if not isinstance(edits, list) or not 1 <= len(edits) <= 24:
+                raise ValueError("invalid_segment_count")
+            replacements: dict[str, str] = {}
+            for edit in edits:
+                if not isinstance(edit, dict) or set(edit) != {"relative_path", "old_text", "replacement_text"}:
+                    raise ValueError("invalid_segment")
+                rel, old, new = (edit[k] for k in ("relative_path", "old_text", "replacement_text"))
+                if not all(isinstance(v, str) for v in (rel, old, new)):
+                    raise ValueError("invalid_segment")
+                if not 1 <= len(rel) <= 512 or not 1 <= len(old) <= 8000 or len(new) > 8000:
+                    raise ValueError("invalid_segment")
+                if rel not in replacements:
+                    if len(replacements) >= MAX_PROPOSED_FILES:
+                        raise ValueError("proposal_limit_exceeded")
+                    replacements[rel] = self.read_file(workspace_id, rel, max_bytes=512 * 1024)[0]
+                replacements[rel] = replace_segment(replacements[rel], old, new)
+            # Build every preview before recording any of the batch.
+            entries = [build_entry(rel, content, args.get("explanation") or "")
+                       for rel, content in replacements.items()]
+            store_entries(entries)
+            return {"recorded": len(entries), "files": list(replacements)}
 
         def handle_propose(args: dict[str, Any]) -> dict[str, Any]:
+            require_complete_file(args["relative_path"])
             entry = build_entry(args["relative_path"], args["replacement"], args.get("explanation") or "")
             store_entries([entry])
             return {
@@ -2640,6 +2695,7 @@ class PocketRuntimeService:
             # whole batch, so a partial change set is never recorded.
             entries: list[dict[str, Any]] = []
             for edit in edits:
+                require_complete_file(edit["relative_path"])
                 explanation = edit.get("explanation") or args.get("explanation") or ""
                 entries.append(build_entry(edit["relative_path"], edit["replacement"], explanation))
             store_entries(entries)
@@ -2660,11 +2716,11 @@ class PocketRuntimeService:
                 if rel in known or ctx["reads"] >= 2:
                     continue
                 try:
-                    content, digest = self.read_file(workspace_id, rel, max_bytes=256 * 1024)
+                    content, digest = self.read_file(workspace_id, rel, max_bytes=512 * 1024)
                 except (OSError, ValueError):
                     continue
                 ctx["reads"] += 1
-                ctx["extra_reads"].append(RelevantFile(rel, content[:8000], digest))
+                ctx["extra_reads"].append(RelevantFile(rel, content[:8000], digest, truncated=len(content) > 8000))
                 known.add(rel)
             return {
                 "symbol": result["symbol"],
@@ -2683,6 +2739,8 @@ class PocketRuntimeService:
                 "pocket_gen_plan": handle_plan,
                 "pocket_gen_read_file": handle_read,
                 "pocket_gen_propose_edit": handle_propose,
+                "pocket_gen_propose_segment": handle_segment,
+                "pocket_gen_propose_segments": handle_segments,
                 "pocket_gen_propose_edits": handle_propose_edits,
                 "pocket_gen_find_references": handle_find_references,
                 "pocket_gen_answer": handle_answer,
@@ -2720,6 +2778,8 @@ class PocketRuntimeService:
                 outcome = executor.execute(call)
                 if outcome.ok and outcome.tool in (
                     "pocket_gen_propose_edit",
+                    "pocket_gen_propose_segment",
+                    "pocket_gen_propose_segments",
                     "pocket_gen_propose_edits",
                     "pocket_gen_answer",
                 ):
@@ -3209,7 +3269,7 @@ class PocketRuntimeService:
         relevant = select_relevant_files(
             index,
             safe_instruction,
-            lambda rel: self.read_file(workspace_id, rel, max_bytes=256 * 1024),
+            lambda rel: self.read_file(workspace_id, rel, max_bytes=512 * 1024),
             max_files=max_files,
         )
         files = [item.relative_path for item in relevant]

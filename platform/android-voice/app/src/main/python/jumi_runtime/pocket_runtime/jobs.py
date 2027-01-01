@@ -164,7 +164,7 @@ class PocketJobStore:
 
     def request_stop(self, job_id: str) -> PocketJob:
         job = self.get(job_id)
-        if job.state != "stopped":
+        if job.state not in TERMINAL_STATES:
             job.state = "stopped"
             job.pause_reason = ""
             self.save(job)
@@ -275,6 +275,8 @@ class PocketJobRunner:
                 raise
             except JobPaused as exc:
                 job = self.store.get(job_id)
+                if job.state in TERMINAL_STATES:
+                    return job
                 job.state = "paused"
                 job.pause_reason = exc.reason
                 self.store.save(job)

@@ -81,10 +81,11 @@ class HiddenDisplaySession:
         self.session_tag = str(agent_id)
         self.display_id = int(display_id)
         self._clock = clock or time.monotonic
-        self._turnstile = threading.Lock()
+        self._turnstile = threading.Condition()
+        self._tickets: deque[object] = deque()
+        self._active_thread: int | None = None
         self._tape: deque[dict[str, Any]] = deque(maxlen=max(1, int(tape_capacity)))
         self._tape_lock = threading.Lock()
-        self._queued = 0
         self._closed = False
 
     @property
@@ -93,20 +94,39 @@ class HiddenDisplaySession:
 
     @property
     def queue_depth(self) -> int:
-        return self._queued
+        with self._turnstile:
+            return len(self._tickets) + int(self._active_thread is not None)
 
     def run(self, op: str, fn: Callable[[], Any]) -> Any:
         """Run one op inside this session's own FIFO turn (per-agent serial)."""
-        if self._closed:
-            raise RuntimeError(REASON_CLOSED)
+        ticket = object()
+        thread_id = threading.get_ident()
         with self._turnstile:
             if self._closed:
                 raise RuntimeError(REASON_CLOSED)
-            self._queued += 1
+            if self._active_thread == thread_id:
+                raise RuntimeError("hidden_session_reentrant")
+            self._tickets.append(ticket)
             try:
-                return fn()
+                self._turnstile.wait_for(
+                    lambda: self._closed or (
+                        self._active_thread is None and self._tickets[0] is ticket
+                    )
+                )
+                if self._closed:
+                    raise RuntimeError(REASON_CLOSED)
+                self._tickets.popleft()
+                self._active_thread = thread_id
             finally:
-                self._queued -= 1
+                if ticket in self._tickets:
+                    self._tickets.remove(ticket)
+                self._turnstile.notify_all()
+        try:
+            return fn()
+        finally:
+            with self._turnstile:
+                self._active_thread = None
+                self._turnstile.notify_all()
 
     def record(self, op: Any, ok: Any, reason: Any) -> None:
         """Metadata-only tape row; never content, always this agent's id."""
@@ -135,8 +155,18 @@ class HiddenDisplaySession:
             "closed": self._closed,
         }
 
-    def _close(self) -> None:
-        self._closed = True
+    def _close(self) -> bool:
+        """Reject new work and wake waiters. A running op cannot close itself."""
+        with self._turnstile:
+            if self._active_thread == threading.get_ident():
+                return False
+            self._closed = True
+            self._turnstile.notify_all()
+            return True
+
+    def _wait_idle(self) -> None:
+        with self._turnstile:
+            self._turnstile.wait_for(lambda: self._active_thread is None)
 
 
 class HiddenDisplayHost:
@@ -164,6 +194,7 @@ class HiddenDisplayHost:
         self._lock = threading.RLock()
         self._sessions: dict[str, HiddenDisplaySession] = {}
         self._display_owner: dict[int, str] = {}
+        self._releasing: set[str] = set()
         self._seq = 0
 
     @property
@@ -180,6 +211,8 @@ class HiddenDisplayHost:
         if not aid:
             return {"ok": False, "reason": REASON_BAD_AGENT, "session": None}
         with self._lock:
+            if aid in self._releasing:
+                return {"ok": False, "reason": "hidden_display_releasing", "session": None}
             existing = self._sessions.get(aid)
             if existing is not None and not existing.closed:
                 return {"ok": True, "reason": REASON_OK, "session": existing}
@@ -228,16 +261,25 @@ class HiddenDisplayHost:
     def release(self, agent_id: Any) -> dict[str, Any]:
         aid = _clean_agent(agent_id)
         with self._lock:
-            session = self._sessions.pop(aid, None)
+            session = self._sessions.get(aid)
             if session is None:
                 return {"ok": False, "reason": "session_not_found"}
-            self._display_owner.pop(session.display_id, None)
-            session._close()
-        if self._release_provider is not None:
-            try:
+            if not session._close():
+                return {"ok": False, "reason": "hidden_session_busy"}
+            self._sessions.pop(aid)
+            self._releasing.add(aid)
+        # Do not hold the host lock while an in-flight operation finishes.
+        # Retain display ownership until the provider has released it.
+        try:
+            session._wait_idle()
+            if self._release_provider is not None:
                 self._release_provider(aid)
-            except Exception:  # noqa: BLE001 - best effort close; session already dropped
-                pass
+        except Exception:  # noqa: BLE001 - provider close is best effort
+            pass
+        finally:
+            with self._lock:
+                self._display_owner.pop(session.display_id, None)
+                self._releasing.discard(aid)
         return {"ok": True, "reason": REASON_OK, "display_id": session.display_id}
 
     def release_all(self) -> None:

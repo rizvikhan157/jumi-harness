@@ -87,6 +87,8 @@ class RelevantFile:
     content: str
     sha256: str
     symbols: tuple[str, ...] = ()
+    truncated: bool = False
+    start_line: int = 1
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -94,6 +96,8 @@ class RelevantFile:
             "sha256": self.sha256,
             "characters": len(self.content),
             "symbols": list(self.symbols),
+            "truncated": self.truncated,
+            "start_line": self.start_line,
         }
 
 
@@ -123,9 +127,10 @@ def select_relevant_files(
     for sym in index.get("symbols", []):
         if isinstance(sym, dict) and isinstance(sym.get("path"), str):
             symbols_by_path.setdefault(sym["path"], []).append(str(sym.get("name") or ""))
-    # Cross-file references resolved from the index: a file that uses a symbol
-    # defined elsewhere is pulled in when the instruction names that symbol.
+    # The index records both the referring path and the defining path.
+    # Keep both directions so a change can include callers and dependencies.
     referenced_paths: dict[str, set[str]] = {}
+    edges: list[tuple[str, str]] = []
     for ref in index.get("references") or []:
         if not isinstance(ref, dict):
             continue
@@ -133,6 +138,9 @@ def select_relevant_files(
         path = ref.get("path")
         if name and isinstance(path, str):
             referenced_paths.setdefault(name, set()).add(path)
+            defined_in = ref.get("defined_in")
+            if isinstance(defined_in, str) and defined_in and defined_in != path:
+                edges.append((path, defined_in))
     tokens = _instruction_tokens(instruction)
     ref_paths_by_token: set[str] = set()
     for tok in tokens:
@@ -145,9 +153,30 @@ def select_relevant_files(
         if isinstance(entry, dict)
     }
     scored: list[tuple[int, str]] = []
+    instruction_lower = instruction.lower()
+    explicit = {
+        path for path in paths
+        if re.search(r"(?<![\w./])" + re.escape(path.lower()) + r"(?![\w./])", instruction_lower)
+        or re.search(r"(?<![\w.])" + re.escape(path.rsplit("/", 1)[-1].lower()) + r"(?![\w.])", instruction_lower)
+    }
+    named_definitions = {
+        path for path, names in symbols_by_path.items()
+        if any(name.lower() in tokens for name in names if name)
+    }
+    anchors = explicit | named_definitions
+    neighbors = {
+        other
+        for source, target in edges
+        for anchor, other in ((source, target), (target, source))
+        if anchor in anchors
+    }
     for path in paths:
         lower = path.lower()
-        score = 0
+        score = (100 if path in explicit else 0)
+        if path in named_definitions:
+            score += 12
+        if path in neighbors:
+            score += 6
         for tok in tokens:
             if tok in lower:
                 score += 3
@@ -175,10 +204,12 @@ def select_relevant_files(
             content, digest = read_fn(rel)
         except (OSError, ValueError):
             continue
-        if len(content) > MAX_FILE_CHARS:
+        truncated = len(content) > MAX_FILE_CHARS
+        if truncated:
             content = content[:MAX_FILE_CHARS]
         syms = tuple(n for n in symbols_by_path.get(rel, []) if n)[:40]
-        out.append(RelevantFile(relative_path=rel, content=content, sha256=digest, symbols=syms))
+        out.append(RelevantFile(relative_path=rel, content=content, sha256=digest, symbols=syms,
+                                truncated=truncated))
         if len(out) >= cap:
             break
     return out
@@ -385,6 +416,7 @@ def build_prompt(
         "Reply with exactly ONE JSON object and nothing else, in the form",
         '{"tool": "<name>", "arguments": {...}}.',
         "Allowed tools: pocket_gen_plan, pocket_gen_read_file, pocket_gen_propose_edit, "
+        "pocket_gen_propose_segment, pocket_gen_propose_segments, "
         "pocket_gen_propose_edits, pocket_gen_find_references, pocket_gen_answer.",
         "You cannot apply edits; your proposal becomes a diff preview that the user must approve.",
         "For a multi-file change call pocket_gen_propose_edits once with a JSON array of "
@@ -406,17 +438,21 @@ def build_prompt(
         # and is always placed before the model reads repository files.
         lines.append(project_rules)
     lines.append("Relevant files already read from the project index:")
-    seen: set[str] = set()
+    seen: set[tuple[str, int]] = set()
     for item in [*relevant_files, *(extra_reads or [])]:
-        if item.relative_path in seen:
+        key = (item.relative_path, item.start_line)
+        if key in seen:
             continue
-        seen.add(item.relative_path)
-        lines.append(f"--- FILE {item.relative_path} (sha256 {item.sha256[:12]}) ---")
+        seen.add(key)
+        label = f"excerpt from line {item.start_line}" if item.truncated else "complete file"
+        lines.append(f"--- FILE {item.relative_path} (sha256 {item.sha256[:12]}, {label}) ---")
         lines.append(item.content)
     lines.append("--- END FILES ---")
     lines.append(
         "Now reply with one JSON tool call. Use pocket_gen_plan and pocket_gen_read_file first if needed, "
-        "then pocket_gen_propose_edit with relative_path and the complete replacement file content."
+        "Use pocket_gen_propose_edit only for complete files. For excerpts use "
+        "pocket_gen_propose_segment with exact unique old_text and replacement_text. "
+        "For multiple segment changes use pocket_gen_propose_segments with edits_json."
     )
     return "\n".join(lines)
 

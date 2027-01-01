@@ -121,7 +121,21 @@ GENERATION_TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
         "summary": ArgSpec("string", min_len=1, max_len=2000),
         "targets_json": ArgSpec("string", min_len=2, max_len=2000),
     },
-    "pocket_gen_read_file": {"relative_path": _REL_PATH},
+    "pocket_gen_read_file": {
+        "relative_path": _REL_PATH,
+        "start_line": ArgSpec("integer", required=False, minimum=1, maximum=1000000),
+        "line_count": ArgSpec("integer", required=False, minimum=1, maximum=400),
+    },
+    "pocket_gen_propose_segment": {
+        "relative_path": _REL_PATH,
+        "old_text": ArgSpec("string", min_len=1, max_len=8000),
+        "replacement_text": ArgSpec("string", min_len=0, max_len=8000),
+        "explanation": ArgSpec("string", required=False, min_len=0, max_len=1000),
+    },
+    "pocket_gen_propose_segments": {
+        "edits_json": ArgSpec("string", min_len=2, max_len=512 * 1024),
+        "explanation": ArgSpec("string", required=False, min_len=0, max_len=1000),
+    },
     "pocket_gen_propose_edit": {
         "relative_path": _REL_PATH,
         "replacement": _EDIT_REPLACEMENT,
@@ -145,7 +159,18 @@ GENERATION_TOOL_DOCS: list[dict[str, object]] = [
         "name": "pocket_gen_plan",
         "arguments": {"summary": "string", "targets_json": "JSON array of relative paths"},
     },
-    {"name": "pocket_gen_read_file", "arguments": {"relative_path": "string"}},
+    {"name": "pocket_gen_read_file", "arguments": {
+        "relative_path": "string", "start_line": "integer (optional, 1-based)",
+        "line_count": "integer (optional, max 400)",
+    }},
+    {"name": "pocket_gen_propose_segment", "arguments": {
+        "relative_path": "string", "old_text": "exact unique text from the file",
+        "replacement_text": "string", "explanation": "string (optional)",
+    }},
+    {"name": "pocket_gen_propose_segments", "arguments": {
+        "edits_json": 'JSON array of {"relative_path": string, "old_text": string, "replacement_text": string}',
+        "explanation": "string (optional)",
+    }},
     {
         "name": "pocket_gen_propose_edit",
         "arguments": {
