@@ -295,6 +295,26 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         } catch (t: Throwable) {
             Log.w(TAG, "on-device slot not installed; model stays unconfigured", t)
         }
+        // Jumi^2 slot: owner-supplied weights in filesDir/models beside the
+        // sidecar manifest jumi2-slot.json (+ licence text + recorded
+        // acceptance). Python validates manifest, size, GGUF header,
+        // SHA-256 and licence first and returns the weights path only when
+        // every check passed; absent/invalid weights never reach the native
+        // loader and the previous slot stays active (honest
+        // model_not_installed). No weights are bundled or downloaded.
+        try {
+            val jumi2ModelsDir = "$base/models"
+            val jumi2Path = mod.callAttr("resolve_jumi2_weights", jumi2ModelsDir).toString()
+            if (jumi2Path.isNotBlank() && JumiLlamaNative.init(context) && JumiLlamaNative.loadModel(jumi2Path)) {
+                val jumi2Runner = mod.callAttr("make_native_runner", JumiLlamaNative)
+                mod.callAttr("install_jumi2_model_slot", jumi2ModelsDir, jumi2Runner, "android-cpu")
+                Log.i(TAG, "Jumi^2 on-device slot installed from verified weights")
+            } else {
+                Log.i(TAG, "Jumi^2 slot not installed; model stays on the previous slot")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Jumi^2 slot not installed; model stays on the previous slot", t)
+        }
         return stored
     }
 

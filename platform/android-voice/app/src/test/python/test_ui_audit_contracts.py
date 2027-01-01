@@ -116,8 +116,10 @@ class TestAuditDocument(unittest.TestCase):
         self.assertEqual(counts.get("fake-status", 0), 0)
         self.assertGreaterEqual(counts.get("working-in-code", 0), 20)
         self.assertEqual(counts.get("mock-only", 0), 3)
-        self.assertEqual(counts.get("deferred", 0), 1)
-        self.assertEqual(counts.get("missing", 0), 2)
+        # 1 Jan 2027: Web Design Reviewer + describe-photo + Jumi^2 slot
+        # seated (working-in-code); only the trained weights stay missing.
+        self.assertEqual(counts.get("deferred", 0), 0)
+        self.assertEqual(counts.get("missing", 0), 1)
 
     def test_all_required_feature_areas_present(self) -> None:
         joined = "\n".join(r[0] + " " + (r[3] if len(r) > 3 else "")

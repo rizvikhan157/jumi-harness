@@ -48,8 +48,8 @@ from jumi_runtime.specialist_executor import (  # noqa: E402
 from jumi_runtime.tool_registry import build_typed_registry  # noqa: E402
 from jumi_runtime.tools import ConfinedPhotoReader, validate_tool_args  # noqa: E402
 
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 
 JPEG_HEAD = bytes([0xFF, 0xD8, 0xFF, 0xE0])
 PNG_HEAD = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
@@ -251,7 +251,9 @@ def test_specialist_executor_mapping_slice106():
     assert TASK_TOOL["find-photo"] == "local_photo_list"
     assert "describe-photo" not in TASK_TOOL
     assert "search-web" not in TASK_TOOL
-    assert ROLE_TOOLS["photo"] == frozenset({"local_photo_list", "local_photo_info", "local_photo_search"})
+    assert ROLE_TOOLS["photo"] == frozenset(
+        {"local_photo_list", "local_photo_info", "local_photo_search",
+         "local_photo_describe"})  # 1 Jan 2027 additive: describe-photo vision tool
     assert UNMAPPED_TASK_REASONS == {
         "describe-photo": "vision_tool_not_available",
         "search-web": "search_provider_not_selected",

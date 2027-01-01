@@ -153,6 +153,27 @@ def _search_provider_configured(orchestrator: Any) -> bool:
     provider = getattr(orchestrator, "search_provider", None)
     return provider is not None and bool(getattr(provider, "configured", True))
 
+
+def _vision_tool_available(orchestrator: Any) -> bool:
+    """True only when this orchestrator registered the gated vision tool.
+
+    The same rule as search: the registered tool name is authoritative when
+    a registry is visible (an unconfigured provider registers nothing), with
+    a provider-attribute fallback for minimal test doubles. Unconfigured
+    keeps describe-photo honestly tool_unmapped - no endpoint is invented.
+    """
+    if orchestrator is None:
+        return False
+    registry = getattr(orchestrator, "registry", None)
+    names_fn = getattr(registry, "names", None)
+    if callable(names_fn):
+        try:
+            return "local_photo_describe" in names_fn()
+        except Exception:  # noqa: BLE001 - fault fails closed
+            return False
+    provider = getattr(orchestrator, "vision_provider", None)
+    return provider is not None and bool(getattr(provider, "configured", False))
+
 # Role -> tools that role may reach at all. A task whose mapped tool
 # is not in its role set is refused even if the descriptor was
 # hand-built inconsistently.
@@ -163,7 +184,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
     "file": frozenset({"local_file_note_read", "local_file_note_list",
                         "local_file_note_search"}),
     "photo": frozenset({"local_photo_list", "local_photo_info",
-                         "local_photo_search"}),
+                         "local_photo_search", "local_photo_describe"}),
     # Slice 108 supersede: browser_search_web joins when the owner
     # configures a search provider; the executor still checks the
     # live orchestrator before mapping search-web (see __call__).
@@ -223,12 +244,14 @@ def default_orchestrator(
     local_note_writer: Any = None,
     browser_opener: Any = None,
     local_photo_reader: Any = None,
+    vision_provider: Any = None,
     search_provider: Any = None,
     seo_auditor: Any = None,
     personal_rule_store: Any = None,
     plugin_store_path: Any = None,
     hardware_bridge: Any = None,
     reach_service: Any = None,
+    web_design_reviewer: Any = None,
 ) -> Orchestrator | None:
     """Fresh Orchestrator over installed books, or None fail-closed.
 
@@ -258,12 +281,14 @@ def default_orchestrator(
         local_note_writer=local_note_writer,
         browser_opener=browser_opener,
         local_photo_reader=local_photo_reader,
+        vision_provider=vision_provider,
         search_provider=search_provider,
         seo_auditor=seo_auditor,
         personal_rule_store=personal_rule_store,
         plugin_store_path=plugin_store_path,
         hardware_bridge=hardware_bridge,
         reach_service=reach_service,
+        web_design_reviewer=web_design_reviewer,
     )
 
 
@@ -308,6 +333,14 @@ class SpecialistExecutor:
                 orchestrator_cache = self._get_orchestrator()
                 if _search_provider_configured(orchestrator_cache):
                     tool = "browser_search_web"
+            if task == "describe-photo" and role == "photo":
+                # 1 Jan 2027: dynamic mapping only with a registered vision
+                # tool (confined reader + owner-configured vision provider)
+                # on the live orchestrator. Unconfigured keeps the exact
+                # previous behaviour: tool_unmapped, nothing runs, no send.
+                orchestrator_cache = self._get_orchestrator()
+                if _vision_tool_available(orchestrator_cache):
+                    tool = "local_photo_describe"
             if not tool or tool not in ROLE_TOOLS.get(role, frozenset()):
                 return _unmapped(tool)
             text = descriptor.get("instruction")
@@ -365,6 +398,22 @@ class SpecialistExecutor:
                     args = {"filename": candidate}
                 else:
                     args = {}
+            elif tool == "local_photo_describe":
+                # describe-photo: one bare image filename in the confined
+                # photos folder, from a structured field or the instruction.
+                # The reader re-validates the name downstream; no name
+                # means tool_unmapped and nothing is read or sent.
+                candidate = ""
+                for _src in (descriptor.get("filename"),
+                             descriptor.get("resource_id")):
+                    if isinstance(_src, str) and _src.strip():
+                        candidate = _src.strip()
+                        break
+                if not candidate:
+                    candidate = text
+                if not candidate:
+                    return _unmapped(tool)
+                args = {"filename": candidate}
             elif tool == "browser_search_web":
                 # Structured query field wins; the owner's instruction
                 # text is the fallback. The provider re-validates

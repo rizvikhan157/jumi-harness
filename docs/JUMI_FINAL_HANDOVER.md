@@ -18,7 +18,7 @@ anything that consumes them; upper layers never bypass a lower gate.
 | 3 | Confined file/photo tools, validated https opener, owner search provider, SEO/rules | `tools.py`, `tool_registry.py`, `search_web.py`, `seo_audit.py`, `personal_rules.py` | confined dirs; https/private IP/DNS/redirect validate | working-in-code |
 | 4 | Smartphone control: accessibility, SafetyGate, distraction, hidden display | `phone_control/*`, `phonecontrol/*` | permission gate + SafetyGate (password/payment/destructive), audit | working-in-code |
 | 5 | Pocket Runtime Codes: repo clone/index, project rules, codeloop, hunk diff, one-tap undo, isolated runner, preview, CI hookup, rename/refactor | `pocket_runtime/*`, `PocketRuntimeActivity.kt`, `PocketIsolatedRunnerService` | typed tools, diff approval, isolated process, honest unavailable | working-in-code; live GitHub API mock-only |
-| 6 | Skills system + bundled skills (lazy load, off toggle, rollback, catalog install) | `skills.py`, `bundled_skills` | off toggle, rollback, explicit install only | working-in-code; Web Design Reviewer deferred |
+| 6 | Skills system + bundled skills (lazy load, off toggle, rollback, catalog install) | `skills.py`, `bundled_skills` | off toggle, rollback, explicit install only | working-in-code; Web Design Reviewer seated 1 Jan 2027 (adapted, phone-only static checks, no live render) |
 | 7 | Multi-agent roster, hidden-screen parallel, Coworker auto | `agent_roster.py`, `agent_team.py`, `hidden_sessions.py`, `coworker_auto.py` | hidden display host fail-closed; main display id 0 rejected (**big bug fixed this pass**); main display never labelled hidden | working-in-code |
 | 8 | Coworker\|Codes mode shell + premium black UI + audit wiring | `shell/*`, `MainActivity.kt`, `ui/JumiUiContract.kt`, `JumiFlexActivity.kt`, `JumiVoiceEntryActivity.kt`, `docs/JUMI_UI_AUDIT.md` | honest statuses, 44/48dp targets, control wiring map | working-in-code |
 | 9 | Voice entry tile/assistant/PiP + TinyASR native engine + auto pack lifecycle | `JumiTileService.kt`, `JumiVoiceEntry*.kt`, `rust/jumi-tinyasr`, `tinyasr_packs.py`, `voice_pack_manager.py` | verified pack + native lib required; fail-closed missing/corrupt/offline | working-in-code (device unverified) |
@@ -137,8 +137,19 @@ CI job "TinyASR native engine (arm64-v8a + host decode)". Full CI definition:
   (`AndroidReachSessionHost` + `HostSessionReader` via
   `configure_reach_session_host`); mock-host proofs in CI, honest
   `login_required` + login guide whenever the app has no logged-in session.
-- **missing**: on-device Jumi-1 LLM runner/weights; describe-photo vision tool.
-- **deferred**: Web Design Reviewer skill.
+- **missing**: trained Jumi² / Jumi-1 model weights (never bundled,
+  downloaded, fabricated or trained). The Jumi² runner slot is wired and
+  fails closed with `model_not_installed` until the owner supplies verified
+  weights (manifest + size + SHA-256 + GGUF + licence acceptance).
+- **update (1 Jan 2027)**: describe-photo vision tool seated
+  (`vision.py`, `local_photo_describe`; confined photo, explicit confirm
+  before any send, metadata-only logs, honest unavailable without an
+  owner-configured provider; mock-provider tests only). Web Design Reviewer
+  seated as a bundled skill (`web_design_reviewer.md`,
+  `web_design_review.py`; MIT + GitHub, Inc. attribution kept; user-provided
+  HTML static checks only, live render/screenshots honestly unavailable and
+  never scored; mock-fixture tests only). No phone/live/visual proof is
+  claimed for either.
 - **honest gaps**: no floating scroll-down indicator chip (near-bottom
   auto-scroll fixed instead); Reach login channels need the phone's own
   logged-in session at runtime; Flex cost cap is locally counted unless the

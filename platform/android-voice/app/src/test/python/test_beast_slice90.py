@@ -75,7 +75,7 @@ PEER = "jumi-b"
 PROJECT = "proj-90"
 SENTINEL = "slice90-private-sentinel-4d2"
 NOTICES_SHA256 = (
-    "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
+    "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
 )
 MAIN = "platform/android-voice/app/src/main"
 JAVA = MAIN + "/java/dev/jumi/voice"
@@ -505,7 +505,7 @@ def test_invariants_unchanged_slice90_and_workflow_order():
     assert main.count(".handle(") == 1
     assert main.count("MotionFeel.") == 7
     raw = (_root() / "THIRD_PARTY_NOTICES.md").read_bytes()
-    assert len(raw) == 382015
+    assert len(raw) == 382170
     assert hashlib.sha256(raw).hexdigest() == NOTICES_SHA256
     asset = (_root() / MAIN / "assets/third_party_notices.md").read_bytes()
     assert asset == raw

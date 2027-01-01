@@ -153,6 +153,7 @@ class Orchestrator:
         local_note_writer: Any = None,
         browser_opener: Any = None,
         local_photo_reader: Any = None,
+        vision_provider: Any = None,
         search_provider: Any = None,
         seo_auditor: Any = None,
         personal_rule_store: Any = None,
@@ -160,6 +161,7 @@ class Orchestrator:
         hardware_bridge: Any = None,
         skill_store_path: Any = None,
         reach_service: Any = None,
+        web_design_reviewer: Any = None,
     ) -> None:
         self.owner = owner
         self.notes = notes or NoteStore()
@@ -282,22 +284,26 @@ class Orchestrator:
         self.local_note_writer = local_note_writer
         self.browser_opener = browser_opener
         self.local_photo_reader = local_photo_reader
+        self.vision_provider = vision_provider
         self.search_provider = search_provider
         self.seo_auditor = seo_auditor
         self.personal_rule_store = personal_rule_store
         self.plugin_store_path = plugin_store_path
         self.hardware_bridge = hardware_bridge
         self.reach_service = reach_service
+        self.web_design_reviewer = web_design_reviewer
         self.registry = build_typed_registry(
             self.notes,
             local_note_writer=local_note_writer,
             browser_opener=browser_opener,
             local_photo_reader=local_photo_reader,
+            vision_provider=vision_provider,
             search_provider=search_provider,
             seo_auditor=seo_auditor,
             personal_rule_store=personal_rule_store,
             hardware_bridge=hardware_bridge,
             reach_service=reach_service,
+            web_design_reviewer=web_design_reviewer,
         )
         for tool in extra_tools or []:
             self.registry.add(tool)
@@ -698,6 +704,19 @@ class Orchestrator:
                 return ""
             return value[:200] if isinstance(value, str) else ""
 
+        def _arg_vision_host() -> str:
+            # 1 Jan 2027: configured vision provider hostname only; the
+            # photo, its name and its bytes never enter the gateway scope.
+            host_fn = getattr(
+                getattr(self, "vision_provider", None), "host", None)
+            if not callable(host_fn):
+                return ""
+            try:
+                value = host_fn()
+            except Exception:  # noqa: BLE001 - provider fault fails closed
+                return ""
+            return value[:200] if isinstance(value, str) else ""
+
         kwargs: dict[str, Any] = {}
         if name in ("send_note", "create_note", "note_create"):
             resource, capability = "memory", "write"
@@ -738,6 +757,13 @@ class Orchestrator:
         elif name == "local_photo_list":
             resource, capability = "folder", "read"
             kwargs = {"resource_id": _arg_path()}
+        elif name == "local_photo_describe":
+            # 1 Jan 2027: describe-photo sends one confined photo to the
+            # owner-configured vision provider - the same gated browser/
+            # execute resource as the search provider, scoped to that
+            # provider's hostname only (never the photo or its bytes).
+            resource, capability = "browser", "execute"
+            kwargs = {"resource_id": _arg_vision_host()}
         elif name == "browser_open_url":
             resource, capability = "browser", "execute"
             kwargs = {"resource_id": _arg_host()}
@@ -811,6 +837,19 @@ class Orchestrator:
                 return ""
             return value[:200] if isinstance(value, str) else ""
 
+        def _arg_vision_host() -> str:
+            # 1 Jan 2027: configured vision provider hostname only; the
+            # photo, its name and its bytes never enter the gateway scope.
+            host_fn = getattr(
+                getattr(self, "vision_provider", None), "host", None)
+            if not callable(host_fn):
+                return ""
+            try:
+                value = host_fn()
+            except Exception:  # noqa: BLE001 - provider fault fails closed
+                return ""
+            return value[:200] if isinstance(value, str) else ""
+
         project_id = safe_args.get("project_id") if isinstance(safe_args.get("project_id"), str) else ""
         scope: dict[str, Any] = {
             "tool": name,
@@ -852,6 +891,9 @@ class Orchestrator:
         elif name == "local_photo_list":
             scope["resource"], scope["capability"] = "folder", "read"
             scope["resource_id"] = _arg_path()
+        elif name == "local_photo_describe":
+            scope["resource"], scope["capability"] = "browser", "execute"
+            scope["resource_id"] = _arg_vision_host()
         elif name == "browser_open_url":
             scope["resource"], scope["capability"] = "browser", "execute"
             scope["resource_id"] = _arg_host()

@@ -414,6 +414,63 @@ class ToolRegistryImpl:
             checks["local_photo_search"] = check_photo_search
             checks["local_photo_info"] = check_photo_info
 
+        # describe-photo (1 Jan 2027): never re-calls the provider. The
+        # confined reader re-derives the photo metadata, the provider's
+        # cache must hold exactly this payload for that filename, and its
+        # audit tail must carry the same metadata row (no bytes anywhere).
+        describe_handler = handlers.get("local_photo_describe")
+        describe_tool = getattr(describe_handler, "__self__", None)
+        if (
+            describe_tool is not None
+            and hasattr(describe_tool, "provider")
+            and hasattr(describe_tool, "reader")
+        ):
+            def check_describe(args: dict[str, Any], outcome: Outcome) -> Outcome:
+                filename = args.get("filename")
+                if not isinstance(filename, str) or not isinstance(outcome.payload, str):
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                try:
+                    payload = describe_tool.reader._photo_payload(filename)
+                except Exception:  # noqa: BLE001 - re-read failure fails closed
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                cached = describe_tool.provider.cached(payload["filename"])
+                if cached is None or outcome.payload != cached:
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                try:
+                    rows = describe_tool.provider.audit()
+                except Exception:  # noqa: BLE001 - no record, no blessing
+                    return Outcome(Status.UNKNOWN, "unverified_tool")
+                if (
+                    not rows
+                    or rows[-1].get("filename") != payload["filename"]
+                    or rows[-1].get("bytes") != payload["bytes"]
+                    or rows[-1].get("sha256") != payload["sha256"]
+                ):
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                return outcome
+
+            checks["local_photo_describe"] = check_describe
+
+        # Web Design Reviewer (1 Jan 2027): the review is deterministic, so
+        # the verifier re-runs the same static checks on the exact args and
+        # requires the payload to match byte for byte. No render, no fetch.
+        wdr_handler = handlers.get("web_design_review_html")
+        wdr_obj = getattr(wdr_handler, "__self__", None)
+        if wdr_obj is not None and hasattr(wdr_obj, "review"):
+            def check_web_design(args: dict[str, Any], outcome: Outcome) -> Outcome:
+                html = args.get("html")
+                if not isinstance(html, str) or not isinstance(outcome.payload, str):
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                try:
+                    expected = wdr_obj.review(html)
+                except Exception:  # noqa: BLE001 - re-run failure fails closed
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                if expected != outcome.payload:
+                    return Outcome(Status.FAILED, "verification_mismatch")
+                return outcome
+
+            checks["web_design_review_html"] = check_web_design
+
         # Owner item #1: SEO audit checker - never re-fetches. The
         # auditor's cache must hold exactly this payload for this URL
         # and its audit tail must carry this URL's digest + host.
@@ -763,11 +820,13 @@ def build_typed_registry(
     local_note_writer: LocalNoteWriter | None = None,
     browser_opener: Any = None,
     local_photo_reader: ConfinedPhotoReader | None = None,
+    vision_provider: Any = None,
     search_provider: Any = None,
     seo_auditor: Any = None,
     personal_rule_store: Any = None,
     hardware_bridge: Any = None,
     reach_service: Any = None,
+    web_design_reviewer: Any = None,
 ) -> ToolRegistryImpl:
     store = notes or NoteStore()
     reg = ToolRegistryImpl()
@@ -940,6 +999,53 @@ def build_typed_registry(
                     Param("format", "string", "Optional sniffed format: jpeg, png, webp or gif.", required=False),
                 ),
                 handler=local_photo_reader.search_photos,
+            )
+        )
+    if (
+        local_photo_reader is not None
+        and hasattr(local_photo_reader, "_photo_payload")
+        and vision_provider is not None
+        and getattr(vision_provider, "configured", False)
+    ):
+        # describe-photo vision tool (1 Jan 2027): registered ONLY when the
+        # host supplies a confined photo reader AND an owner-configured
+        # vision provider (validated https endpoint + injected transport).
+        # Unconfigured registers nothing and describe-photo stays honestly
+        # unmapped - no endpoint or key is invented. Risky/external: the
+        # photo is only sent after the user's explicit confirmation.
+        from .vision import PhotoDescribeTool
+
+        reg.add(
+            TypedTool(
+                spec=ToolSpec(
+                    "local_photo_describe",
+                    True,
+                    "Describe what one photo in the app's own confined photos "
+                    "folder shows using the owner-configured vision provider. "
+                    "Requires the user's confirmation before the photo is sent; "
+                    "metadata only is logged, never photo bytes.",
+                ),
+                params=(Param("filename", "string", "Bare image filename only."),),
+                handler=PhotoDescribeTool(local_photo_reader, vision_provider).describe,
+            )
+        )
+    if web_design_reviewer is not None:
+        # Web Design Reviewer (1 Jan 2027): registered ONLY when the host
+        # wires the reviewer (the shipped bridge does). Pure local analysis
+        # of HTML text the user provided in-app - no render, no fetch, no
+        # files - and the deterministic verifier re-derives the payload.
+        reg.add(
+            TypedTool(
+                spec=ToolSpec(
+                    "web_design_review_html",
+                    False,
+                    "Run static web design checks over user-provided HTML "
+                    "text (viewport meta, image alt text, form labels, link "
+                    "text, heading order, font families). No live render; "
+                    "unavailable checks are reported honestly and never scored.",
+                ),
+                params=(Param("html", "string", "The user-provided HTML text to review."),),
+                handler=web_design_reviewer.review,
             )
         )
     if seo_auditor is not None:

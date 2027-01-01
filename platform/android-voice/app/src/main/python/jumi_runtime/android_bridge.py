@@ -124,6 +124,8 @@ from .phone_invite import invite_capabilities as _invite_capabilities
 from .phone_invite import search_contacts as _search_contacts
 from .group_projects import GroupBook as _GroupBook
 from .search_web import SearchWebProvider as _SearchWebProvider
+from .vision import VisionProvider as _VisionProvider
+from .web_design_review import WebDesignReviewer as _WebDesignReviewer
 from .personal_rules import PersonalRulesStore as _PersonalRulesStore
 from .hardware_bridge import HttpSsdpTransport as _HttpSsdpTransport
 from .hardware_bridge import LocalHardwareBridge as _LocalHardwareBridge
@@ -266,6 +268,12 @@ _RELAY_TRANSPORT = _RelayTransport()
 # configured only by a validated https template from the owner/host;
 # unconfigured it registers no tool and makes no network call.
 _SEARCH_PROVIDER = _SearchWebProvider()
+# 1 Jan 2027: describe-photo vision provider (unconfigured until the owner
+# configures a validated https endpoint AND the host injects a transport) and
+# the Web Design Reviewer handler (static HTML checks; wired with the other
+# hub-root components below). Cleared with storage like every other backend.
+_VISION_PROVIDER = _VisionProvider()
+_WEB_DESIGN_REVIEWER: Any = None
 _HUB = None
 _HUB_ROOT = None
 # Owner items #1/#7/#4: SEO auditor, Personal Algorithm rules store
@@ -358,8 +366,10 @@ def _roster_orchestrator() -> Orchestrator | None:
         local_note_writer=_LOCAL_NOTE_WRITER,
         browser_opener=_BROWSER_OPENER,
     local_photo_reader=_LOCAL_PHOTO_READER,
+        vision_provider=_VISION_PROVIDER,
         search_provider=_SEARCH_PROVIDER,
         seo_auditor=_SEO_AUDITOR,
+        web_design_reviewer=_WEB_DESIGN_REVIEWER,
         personal_rule_store=_PERSONAL_RULES,
         hardware_bridge=_HARDWARE_BRIDGE,
         plugin_store_path=_PLUGIN_STORE_PATH,
@@ -1072,6 +1082,7 @@ def configure_storage(
     global _BROWSER_OPENER, _RELAY_TRANSPORT, _LOCAL_PHOTO_READER
     global _SEARCH_PROVIDER, _HUB, _HUB_ROOT
     global _SEO_AUDITOR, _PERSONAL_RULES, _PLUGIN_STORE_PATH, _HARDWARE_BRIDGE
+    global _WEB_DESIGN_REVIEWER
     close_storage()
     try:
         _HUB = None
@@ -1144,6 +1155,7 @@ def configure_storage(
             if _HUB_ROOT:
                 _root = _Path(_HUB_ROOT)
                 _SEO_AUDITOR = _SeoAuditor()
+                _WEB_DESIGN_REVIEWER = _WebDesignReviewer()
                 _PERSONAL_RULES = _PersonalRulesStore(_root / "personal_rules.json")
                 _PLUGIN_STORE_PATH = str(_root / "jumi_plugins.json")
                 _HARDWARE_BRIDGE = _LocalHardwareBridge(
@@ -1152,6 +1164,7 @@ def configure_storage(
                 )
         except Exception:  # noqa: BLE001 - seo/rules/plugins stay unregistered
             _SEO_AUDITOR = None
+            _WEB_DESIGN_REVIEWER = None
             _PERSONAL_RULES = None
             _PLUGIN_STORE_PATH = None
             _HARDWARE_BRIDGE = None
@@ -1206,6 +1219,7 @@ def close_storage() -> None:
     global _MEMORY, _VAULT, _SHADOW, _CURRENT, _LOCAL_NOTE_WRITER
     global _BROWSER_OPENER, _RELAY_TRANSPORT, _LOCAL_PHOTO_READER
     global _SEARCH_PROVIDER, _SEO_AUDITOR, _PERSONAL_RULES, _PLUGIN_STORE_PATH, _HARDWARE_BRIDGE
+    global _VISION_PROVIDER, _WEB_DESIGN_REVIEWER
     _stop_lan_server()
     persist_shared_books()
     for store in (_MEMORY, _VAULT):
@@ -1223,7 +1237,9 @@ def close_storage() -> None:
     _LOCAL_PHOTO_READER = None
     _RELAY_TRANSPORT = _RelayTransport()
     _SEARCH_PROVIDER = _SearchWebProvider()
+    _VISION_PROVIDER = _VisionProvider()
     _SEO_AUDITOR = None
+    _WEB_DESIGN_REVIEWER = None
     _PERSONAL_RULES = None
     _PLUGIN_STORE_PATH = None
     _HARDWARE_BRIDGE = None
@@ -1514,6 +1530,88 @@ def install_on_device_slot(
     return slot.status()
 
 
+# -- Jumi^2 on-device model slot (owner-supplied weights, fail-closed) -------
+
+
+def jumi2_slot_status(models_dir: Any) -> dict[str, Any]:
+    """Honest Jumi^2 slot status for one app-private models directory.
+
+    Host-only introspection. Never returns weight bytes, never downloads
+    or writes anything; a missing manifest/weights/licence/acceptance is
+    the fixed fail-closed token `model_not_installed` (with a short detail).
+    """
+    from .model_slot import NOT_INSTALLED, Jumi2ModelSlot
+
+    try:
+        return Jumi2ModelSlot(models_dir).status()
+    except Exception:  # noqa: BLE001 - any fault fails closed
+        return {"slot": "jumi2", "installed": False, "loaded": False,
+                "reason": NOT_INSTALLED, "detail": "slot_error",
+                "message": "Model not installed", "model_id": "",
+                "bytes": 0, "sha256_prefix": "", "license": "", "quant": ""}
+
+
+def accept_jumi2_slot_license(models_dir: Any, confirmed: Any = False) -> dict[str, Any]:
+    """Owner act: record licence acceptance. Requires `confirmed=True` literally."""
+    from .model_slot import accept_slot_license
+
+    try:
+        return accept_slot_license(models_dir, confirmed=(confirmed is True))
+    except Exception:  # noqa: BLE001 - any fault records nothing
+        return {"ok": False, "reason": "acceptance_failed"}
+
+
+def resolve_jumi2_weights(models_dir: Any) -> str:
+    """Validated weights path for the native loader, or "" fail-closed.
+
+    The native loader (Kotlin `JumiLlamaNative`) may only ever be handed a
+    path this function returns: the manifest, exact size, GGUF header,
+    SHA-256, licence text and recorded acceptance must all have passed.
+    """
+    try:
+        from .model_slot import _clean_models_dir, _inside_dir, _read_manifest, inspect_slot
+
+        if not inspect_slot(models_dir).get("installed"):
+            return ""
+        directory = _clean_models_dir(models_dir)
+        manifest, _detail = _read_manifest(directory)
+        if manifest is None:
+            return ""
+        return _inside_dir(directory, manifest["filename"])
+    except Exception:  # noqa: BLE001 - any fault withholds the path
+        return ""
+
+
+def install_jumi2_model_slot(
+    models_dir: Any, runner: Any = None, platform: Any = "android",
+) -> dict[str, Any]:
+    """Install the Jumi^2 slot as the active model only when it fully loads.
+
+    `runner` is the host's real native runner (`make_native_runner`). It is
+    only used when the Python-side checks all passed. When they did not
+    (or no runner/weights exist) nothing is installed and the previous
+    model stays active; the returned status is the honest fail-closed state.
+    """
+    from .model_slot import Jumi2ModelSlot
+
+    factory = (lambda _path: runner) if callable(runner) else None
+    try:
+        slot = Jumi2ModelSlot(models_dir, runner_factory=factory,
+                              platform=str(platform or "android"))
+        model = slot.build_model()
+        status = slot.status()
+        if bool(getattr(model, "loaded", False)):
+            set_model(model)
+        status["installed_as_model"] = bool(getattr(model, "loaded", False))
+        return status
+    except Exception:  # noqa: BLE001 - any fault installs nothing
+        return {"slot": "jumi2", "installed": False, "loaded": False,
+                "installed_as_model": False, "reason": "model_not_installed",
+                "detail": "slot_error", "message": "Model not installed",
+                "model_id": "", "bytes": 0, "sha256_prefix": "",
+                "license": "", "quant": ""}
+
+
 
 # -- slice 53: host-invoked shared-project lifecycle -----------------------
 # Host-only surface, callable from Kotlin by name via callAttr exactly
@@ -1679,8 +1777,10 @@ def _shared_lifecycle_orchestrator() -> Orchestrator | None:
         local_note_writer=_LOCAL_NOTE_WRITER,
         browser_opener=_BROWSER_OPENER,
     local_photo_reader=_LOCAL_PHOTO_READER,
+        vision_provider=_VISION_PROVIDER,
         search_provider=_SEARCH_PROVIDER,
         seo_auditor=_SEO_AUDITOR,
+        web_design_reviewer=_WEB_DESIGN_REVIEWER,
         personal_rule_store=_PERSONAL_RULES,
         hardware_bridge=_HARDWARE_BRIDGE,
         plugin_store_path=_PLUGIN_STORE_PATH,
@@ -3090,8 +3190,10 @@ def handle(command: Any, locked: Any = False) -> dict[str, Any]:
             local_note_writer=_LOCAL_NOTE_WRITER,
             browser_opener=_BROWSER_OPENER,
         local_photo_reader=_LOCAL_PHOTO_READER,
+            vision_provider=_VISION_PROVIDER,
             search_provider=_SEARCH_PROVIDER,
         seo_auditor=_SEO_AUDITOR,
+        web_design_reviewer=_WEB_DESIGN_REVIEWER,
         personal_rule_store=_PERSONAL_RULES,
         hardware_bridge=_HARDWARE_BRIDGE,
         plugin_store_path=_PLUGIN_STORE_PATH,
@@ -4399,6 +4501,31 @@ def relay_validate_endpoint(endpoint: Any, token: Any = "") -> dict[str, Any]:
                 "reason": "relay_endpoint_refused"}
 
 
+def configure_vision_provider(endpoint: Any, transport: Any = None,
+                              model: Any = "") -> dict[str, Any]:
+    """Owner-configured describe-photo vision provider (1 Jan 2027).
+
+    Host-callable. No endpoint, model or key is invented: a refused or
+    missing endpoint leaves the provider unconfigured, no vision tool is
+    registered and describe-photo stays honestly unavailable. `transport`
+    must be a callable the host supplies (it owns any provider key); the
+    endpoint is never echoed back in the reply.
+    """
+    global _VISION_PROVIDER
+    try:
+        ok, reason = _VISION_PROVIDER.configure(endpoint, transport=transport, model=model)
+    except Exception:  # noqa: BLE001 - any fault keeps the old config
+        ok, reason = False, "vision_endpoint_refused"
+    return {"ok": bool(ok), "reason": reason, **_VISION_PROVIDER.status()}
+
+
+def vision_provider_status() -> dict[str, Any]:
+    try:
+        return {"ok": True, **_VISION_PROVIDER.status()}
+    except Exception:  # noqa: BLE001 - diagnostics never raise
+        return {"ok": False, "configured": False, "reason": "vision_status_failed"}
+
+
 def configure_search_web(template: Any) -> dict[str, Any]:
     """Slice 108: set the owner search template (validated https)."""
     try:
@@ -4500,8 +4627,10 @@ def skills_plugins_status() -> dict[str, Any]:
             local_note_writer=_LOCAL_NOTE_WRITER,
             browser_opener=_BROWSER_OPENER,
             local_photo_reader=_LOCAL_PHOTO_READER,
+            vision_provider=_VISION_PROVIDER,
             search_provider=_SEARCH_PROVIDER,
             seo_auditor=_SEO_AUDITOR,
+            web_design_reviewer=_WEB_DESIGN_REVIEWER,
             personal_rule_store=_PERSONAL_RULES,
             hardware_bridge=_HARDWARE_BRIDGE,
             plugin_store_path=_PLUGIN_STORE_PATH,

@@ -66,8 +66,8 @@ from jumi_runtime.specialist_executor import TASK_TOOL  # noqa: E402
 OWNER = "owner-1"
 BASE_HEAD98 = "18dda8162898888d8252d7f62326fe8918d05cef"
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 
 
 def _root():

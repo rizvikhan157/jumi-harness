@@ -66,19 +66,25 @@ SEATED = {
     "diagnosing-bugs",
     "skill-creator",
     "ci-cd-and-automation",
+    # 1 Jan 2027: the previously deferred web-design-reviewer is now seated
+    # as a phone-only adaptation (no Playwright MCP / no network download).
+    "web-design-reviewer",
 }
 COMMITS = {
     "verification-before-completion": "522986dabe61efd8bee711a6ffe30df679cf6195",
     "diagnosing-bugs": "558baad362af1352fb24c7998d758ba15ed8d581",
     "skill-creator": "719bc4d770751e89b8937629f83a2f87bcdef070",
     "ci-cd-and-automation": "abeb209c43eb9fff62ab078d48c16d8d11d6257c",
+    "web-design-reviewer": "ea868734db309b254d2aad21a2e6bc04b71f2304",
 }
+# Historical name kept for the seated record's commit constant.
 DEFERRED_COMMIT = "ea868734db309b254d2aad21a2e6bc04b71f2304"
 BODY_MARKERS = {
     "verification-before-completion": "NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE",
     "diagnosing-bugs": "Phone human-in-the-loop",
     "skill-creator": "Save a skill from work",
     "ci-cd-and-automation": "Jumi's real pipeline",
+    "web-design-reviewer": "What changed from the upstream skill",
 }
 
 
@@ -146,10 +152,12 @@ class TestSeatedBundledSkills(unittest.TestCase):
     def test_fixed_four_seated_exactly(self) -> None:
         names = {entry["name"] for entry in self.lib.index()}
         self.assertEqual(names, SEATED)
-        self.assertIsNone(self.lib.get("web-design-reviewer"))
+        # 1 Jan 2027: web-design-reviewer is now seated (phone-only
+        # adaptation; the Playwright MCP download stays out).
+        self.assertIsNotNone(self.lib.get("web-design-reviewer"))
         status = self.lib.status()
-        self.assertEqual(status["bundled"], 4)
-        self.assertEqual(status["enabled"], 4)
+        self.assertEqual(status["bundled"], 5)
+        self.assertEqual(status["enabled"], 5)
         self.assertEqual(status["load_skipped"], 0)
         self.assertFalse(status["code_loading"])
         self.assertEqual(status["envelope"], "skill_md_text_only_bundled_and_catalog")
@@ -160,6 +168,7 @@ class TestSeatedBundledSkills(unittest.TestCase):
             "diagnosing-bugs": "Matt Pocock",
             "skill-creator": "Anthropic, PBC",
             "ci-cd-and-automation": "Addy Osmani",
+            "web-design-reviewer": "GitHub, Inc.",
         }
         for name, commit in COMMITS.items():
             entry = self.lib.get(name)
@@ -643,7 +652,7 @@ class TestSkillCreatorAndValidation(unittest.TestCase):
             store.write_text("{not json", encoding="utf-8")
             lib = SkillBundleLibrary(store_path=store)
             self.assertTrue(lib.status()["load_error"])
-            self.assertEqual(lib.status()["bundled"], 4)
+            self.assertEqual(lib.status()["bundled"], 5)
             self.assertTrue(lib.load("diagnosing-bugs")["ok"])
             res = lib.update("diagnosing-bugs", _text("diagnosing-bugs", version="2.0.0"))
             self.assertFalse(res["ok"])
@@ -958,7 +967,10 @@ class TestCiWorkflowAndRecords(unittest.TestCase):
             self.assertIn(commit, notices)
         self.assertIn(DEFERRED_COMMIT, notices)
         self.assertIn("web-design-reviewer", notices)
-        self.assertIn("deferred", notices.lower())
+        # 1 Jan 2027: seated (MIT terms + GitHub, Inc. attribution kept);
+        # the record still notes the Playwright MCP download was not added.
+        self.assertIn("web_design_reviewer.md", notices)
+        self.assertIn("Playwright MCP", notices)
         for holder in ("Jesse Vincent", "Matt Pocock", "Anthropic, PBC", "Addy Osmani",
                        "GitHub, Inc."):
             self.assertIn(holder, notices)

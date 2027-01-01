@@ -62,8 +62,8 @@ from jumi_runtime.tools import (  # noqa: E402
     validate_tool_args,
 )
 
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 BASE_HEAD = "44abdbdf581abc96c2ab0bde9baffbc2d4df6868"
 
 
@@ -262,7 +262,9 @@ def test_confined_tools_reachable_and_gated_slice107(tmp_path):
     assert TASK_TOOL["open-link"] == "browser_open_url"
     assert "describe-photo" not in TASK_TOOL
     assert "search-web" not in TASK_TOOL
-    assert ROLE_TOOLS["photo"] == frozenset({"local_photo_list", "local_photo_info", "local_photo_search"})
+    assert ROLE_TOOLS["photo"] == frozenset(
+        {"local_photo_list", "local_photo_info", "local_photo_search",
+         "local_photo_describe"})  # 1 Jan 2027 additive: describe-photo vision tool
     assert UNMAPPED_TASK_REASONS == {
         "describe-photo": "vision_tool_not_available",
         "search-web": "search_provider_not_selected",

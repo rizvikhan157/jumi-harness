@@ -12,7 +12,7 @@ replacement).
 Status vocabulary: `working-in-code`, `mock-only`, `deferred`, `missing`,
 `broken`, `dead-button`, `fake-status`.
 
-Audit verdicts: working-in-code=30, mock-only=3, deferred=1, missing=2, broken=0, dead-button=0, fake-status=0.
+Audit verdicts: working-in-code=33, mock-only=3, deferred=0, missing=1, broken=0, dead-button=0, fake-status=0.
 
 No broken controls, no dead buttons and no fake-status surfaces were found:
 every visible control either calls a real handler or states honest
@@ -50,14 +50,15 @@ unconfigured search-web, missing on-device model).
 | Pocket preview + dependency plan (fail-closed limits, cleanup) | working-in-code | `pocket_runtime/dynamic_preview.py`; tests | Honest unavailable missing runner/preview |
 | Pocket rename/refactor (multi-file preview, per-file approve, undo) | working-in-code | `pocket_runtime/refactor.py`; tests | Stale base/ambiguous refs stop and ask |
 | Bundled skills (lazy load, off toggle, rollback, catalog install) | working-in-code | `skills.py`, `bundled_skills`, harness skill tests | Off toggle + rollback wired |
-| Web Design Reviewer skill | deferred | Skill catalog + notes/tests | Deferred by owner; not offered as working |
+| Web Design Reviewer skill (seated 1 Jan 2027) | working-in-code | `bundled_skills/web_design_reviewer.md`, `web_design_review.py`, gated `web_design_review_html`; `test_web_design_reviewer` | Bundled skill (lazy load, off toggle, rollback, catalog-confirm unchanged); scores/fixes only from user-provided HTML in-app via static checks; live browser render / screenshot pixels honest unavailable, never scored; MIT + GitHub, Inc. attribution kept; mock-fixture tests only |
 | Jumi Network / pairing / relay / groups / shared projects | working-in-code | `network*.py`, `relay_transport.py`, `SharedProjectsActivity.kt`, `RelayTokenStore.kt`; tests | Keystore relay token custody |
 | Phone control (accessibility, SafetyGate, distraction, hidden display) | working-in-code | `phone_control/*`, `phonecontrol/*`; safety/gate tests | Permission gate + SafetyGate, fail-closed |
 | Settings/details destinations (notices, projects, pocket, Live View, phone control, memory, permissions) | working-in-code | `MainActivity` details panel; recovery/UI tests | Every row opens a real screen or real state |
 | First-entry permissions guide straight to exact settings | working-in-code | `maybeShowFirstLaunchSetup`, permission panel; product recovery tests | Asks mic only on tap; deep-links settings |
 | Privacy Pulse + honest runtime/model unavailable states | working-in-code | `privacyPulse` (`refresh` live state), `JumiUiContract.honestLabel`; tests | Never shows Ready while runtime/model missing |
-| On-device Jumi-1 LLM runner + weights | missing | `on_device_llm.py` honest empty slot; no runner/weights | Slot installed, answers honestly; no fake model |
-| describe-photo vision tool | missing | `specialist_executor.UNMAPPED_TASK_REASONS` | Honest unavailable; no vision provider seated |
+| Jumi² on-device model runner slot (Jumi-1 legacy slot kept) | working-in-code | `model_slot.py`, `on_device_llm.py`, `ChaquopyVoiceTransport.kt` + `JumiLlamaNative`; `test_jumi2_model_slot` | Owner-supplied weights in app-private `filesDir/models` + sidecar manifest; loads only when file exists and passes size/SHA-256/GGUF/licence-file + recorded licence acceptance, else fail-closed `model_not_installed`; mock-runner tests only |
+| Trained Jumi² / Jumi-1 model weights | missing | No weights bundled, downloaded, fabricated or trained | Slot honestly reports `model_not_installed` until the owner supplies verified weights |
+| describe-photo vision tool (seated 1 Jan 2027) | working-in-code | `vision.py`, `local_photo_describe` (host-wired, CONFIRM/EXTERNAL), specialist `describe-photo` mapping; `test_describe_photo_vision` | Confined photos only, explicit confirm before any send, metadata-only logs (never photo bytes); honest unavailable when no vision provider is configured (none invented); mock-provider tests only |
 | Zozo / replacement mascot character in app UI | working-in-code | `JumiUiContract.isForbiddenMascot`; UI audit tests | Zozo removed earlier; roster mascot input removed from UI this task (backend metadata id only, never shown) |
 
 ## Gaps found (honest list)
@@ -70,9 +71,14 @@ unconfigured search-web, missing on-device model).
    stdlib transport).
 3. Pocket CI hookup live GitHub API and live headless-Chrome preview proof
    depend on runner/token availability; missing runner is honest-unavailable.
-4. On-device Jumi-1 LLM runner/weights are absent; describe-photo vision tool
-   is absent (both honest-unavailable).
-5. Web Design Reviewer skill stays deferred.
+4. Trained Jumi² / Jumi-1 weights are absent and never bundled or downloaded
+   (the Jumi² slot stays honestly `model_not_installed` until the owner
+   supplies verified weights); describe-photo is present only with an
+   owner-configured vision provider - none is configured or invented, so it
+   stays honestly unavailable by default.
+5. Web Design Reviewer is seated in code: it reviews only user-provided HTML
+   through static checks; live browser render and screenshot pixel analysis
+   are honestly unavailable on device and are never scored.
 6. Flex cost cap uses locally counted tokens/time unless provider usage is
    returned; no invented cost is shown.
 
@@ -258,3 +264,36 @@ limits above still apply (near-bottom auto-scroll pre-append flag unchanged).
 
 Code/CI only: no phone/device test, no live API run, no live scrape, no
 benchmark or visual-parity claim.
+
+## Update — 1 Jan 2027: three audit items seated (counts above updated)
+
+Base `09d36e3c0a26b9e2203ef649ff83e6491de0271f` on
+`feat/jumi-beast-architecture`; main unchanged. No new UI surface was added;
+the three previously missing/deferred items are seated behind the existing
+gates. Verified by `test_jumi2_model_slot.py`,
+`test_describe_photo_vision.py`, `test_web_design_reviewer.py` plus the full
+existing suite (host/CI Python only).
+
+- **Jumi² on-device model runner slot** (`model_slot.py`): owner-supplied
+  weights in app-private `filesDir/models` beside `jumi2-slot.json`; loads
+  only when the file exists and passes size, GGUF header, SHA-256, licence
+  text and the owner's recorded licence acceptance, else fail-closed
+  `model_not_installed`. No weights are bundled, downloaded, fabricated or
+  trained; mock-runner tests only. Kotlin `ChaquopyVoiceTransport` hands the
+  validated path to the existing `JumiLlamaNative` bridge.
+- **describe-photo vision tool** (`vision.py`, `local_photo_describe`):
+  registered only with a confined photo reader AND an owner-configured
+  vision provider (validated public https endpoint + host-injected
+  transport); CONFIRM/EXTERNAL, so the photo is sent only after the user's
+  explicit confirmation; logs are metadata only (never photo bytes); honest
+  unavailable with no provider. Mock-provider tests only.
+- **Web Design Reviewer** (`bundled_skills/web_design_reviewer.md`,
+  `web_design_review.py`): seated into the bundled-skills lifecycle (lazy
+  load, off toggle, rollback, catalog-confirm unchanged) with its MIT
+  licence and Copyright GitHub, Inc. attribution preserved; the Playwright
+  MCP network download is not seated. Only user-provided HTML is reviewed
+  via static checks; live browser render and screenshot pixel analysis are
+  honest unavailable and never scored. Mock-fixture tests only.
+- **Unchanged honest limits**: mock-only Flex live API / Reach live fetch /
+  Pocket live GitHub API; trained Jumi² / Jumi-1 weights are absent;
+  no phone/device, live provider or visual-parity claim is made.

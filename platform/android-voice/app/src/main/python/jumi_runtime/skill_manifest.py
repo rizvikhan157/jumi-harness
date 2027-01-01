@@ -80,6 +80,14 @@ _REQUIRED_PERMISSION: dict[str, str | None] = {
     # library permission "photos.read" stays sensitive/denied.
     "local_photo_list": "confined_photos.read",
     "local_photo_info": "confined_photos.read",
+    # 1 Jan 2027: describe-photo vision tool. It reads one confined photo
+    # (bytes only for the provider call; logs are metadata only), so its
+    # one permission is the same confined-folder read. The broad
+    # "photos.read" stays sensitive/denied.
+    "local_photo_describe": "confined_photos.read",
+    # 1 Jan 2027: Web Design Reviewer static HTML checks. Pure tool over
+    # text the user provided in-app - touches no data store.
+    "web_design_review_html": None,
     "forbidden_action": None,
     # Owner item #1: the SEO auditor fetches one validated public
     # https page - the same bounded class as browser.open.

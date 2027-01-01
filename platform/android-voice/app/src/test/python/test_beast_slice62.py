@@ -61,8 +61,8 @@ from jumi_runtime.tools import NoteStore  # noqa: E402
 
 HEAD61 = "e1e7f4e4ce5ac17e576f193ae2af2531fc890f26"
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 OWNER = "owner62"
 PEER = "peer62"
 PROJ = "proj-62"

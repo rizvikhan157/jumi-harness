@@ -44,8 +44,8 @@ from jumi_runtime import bounded_cache  # noqa: E402
 from jumi_runtime import secure_custody as _secure_custody_module  # noqa: E402
 from jumi_runtime.secure_custody import OWNER_DECISIONS, durable_allowed  # noqa: E402
 
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 BASE_HEAD96 = "2aca17c75566dda3ea296ba2d2b3b3c2dc3a5d06"
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
 

@@ -6400,7 +6400,7 @@ SOFTWARE.
 
 ## Appendix 6 — Harness skills seated (2026-12-30)
 
-Four fixed harness skills are bundled into the Python runtime as plain-text
+Five harness skills are bundled into the Python runtime as plain-text
 SKILL.md bundles under
 `platform/android-voice/app/src/main/python/jumi_runtime/bundled_skills/`
 (no code is copied, no package is added, nothing is executed). Each record
@@ -6415,14 +6415,14 @@ Apache-2.0 text are reproduced at the end of this appendix.
 | `diagnosing-bugs` (`diagnosing_bugs.md`) | `https://github.com/mattpocock/skills/blob/558baad362af1352fb24c7998d758ba15ed8d581/skills/engineering/diagnosing-bugs/SKILL.md` | `558baad362af1352fb24c7998d758ba15ed8d581` | MIT — Copyright (c) 2026 Matt Pocock | adapted (methodology text; bash HITL script and headless browser loop rewritten to Jumi's phone confirm through the permission gate, existing preview driver, and isolated runner — no shell script seated) |
 | `skill-creator` (`skill_creator.md`) | `https://github.com/anthropics/skills/blob/719bc4d770751e89b8937629f83a2f87bcdef070/skills/skill-creator/SKILL.md` | `719bc4d770751e89b8937629f83a2f87bcdef070` | Apache-2.0 — Copyright 2026 Anthropic, PBC | adapted (paths/wording rewritten to Jumi's skills root and runner; init/validate/package behaviour kept and run only through Jumi's own Python runtime) |
 | `ci-cd-and-automation` (`ci_cd_and_automation.md`) | `https://github.com/addyosmani/agent-skills/blob/abeb209c43eb9fff62ab078d48c16d8d11d6257c/skills/ci-cd-and-automation/SKILL.md` | `abeb209c43eb9fff62ab078d48c16d8d11d6257c` | MIT — Copyright (c) 2025 Addy Osmani | adapted (examples rewritten from this repo's real workflow: Python tests, Kotlin seats, relay tests, lite plus debug APK; actions pinned to the versions already proven in `.github/workflows/android-build.yml`) |
-| `web-design-reviewer` (NOT bundled — deferred) | `https://github.com/github/awesome-copilot/blob/ea868734db309b254d2aad21a2e6bc04b71f2304/skills/web-design-reviewer/SKILL.md` | `ea868734db309b254d2aad21a2e6bc04b71f2304` | MIT — Copyright GitHub, Inc. | deferred: not seated, not bundled, no text reused; its Playwright MCP reference (unpinned network download) is not phone-proven and was not added |
+| `web-design-reviewer` (`web_design_reviewer.md`) — seated 1 Jan 2027 | `https://github.com/github/awesome-copilot/blob/ea868734db309b254d2aad21a2e6bc04b71f2304/skills/web-design-reviewer/SKILL.md` | `ea868734db309b254d2aad21a2e6bc04b71f2304` | MIT — Copyright GitHub, Inc. | adapted (phone-only text: the Playwright MCP `npx` network download is removed; score/fixes only from user-provided HTML/screenshots/files in-app via the gated `web_design_review_html` static checks; live browser render and screenshot pixel analysis are honest unavailable, never scored) |
 
 No new package, wheel, AAR or native dependency was installed, removed or
 bumped by this change; the SBOM (`docs/SBOM.json`, generated from build
 files) is unchanged and stays truthful. The seated skill texts are recorded
 here and in `docs/DEPENDENCY_LICENSE_INVENTORY.md`.
 
-### MIT license terms (Copyright (c) 2025 Jesse Vincent; Copyright (c) 2026 Matt Pocock; Copyright (c) 2025 Addy Osmani; Copyright GitHub, Inc. — for the deferred web-design-reviewer record)
+### MIT license terms (Copyright (c) 2025 Jesse Vincent; Copyright (c) 2026 Matt Pocock; Copyright (c) 2025 Addy Osmani; Copyright GitHub, Inc. — for the seated web-design-reviewer skill)
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy

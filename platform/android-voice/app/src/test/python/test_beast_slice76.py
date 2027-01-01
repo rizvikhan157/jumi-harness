@@ -61,8 +61,8 @@ from jumi_runtime.router import MODEL_SLOT  # noqa: E402
 HEAD75 = "20925c75a1bdf292f0b7b9b5b97f99f265371e38"
 HEAD74 = "5aa7602c58704d46a28e0c3c1caa8d225059ac57"
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 
 ENTRY_POINTS = ("animateIn", "fadeIn", "popIn", "pressDown", "pressUp")
 

@@ -180,6 +180,12 @@ _ARCHITECTURE_POLICIES = (
                "Lists filenames in the host-confined photos folder; no writes."),
     ToolPolicy("local_photo_info", ALLOW, ROUTINE,
                "Reads metadata only for one photo in the host-confined photos folder; no writes."),
+    # describe-photo (1 Jan 2027): sends one user-selected confined photo
+    # to the owner-configured vision provider. External + confirm: the
+    # photo leaves the device only after the user's explicit approval,
+    # and the tool exists only when such a provider is configured.
+    ToolPolicy("local_photo_describe", CONFIRM, EXTERNAL,
+               "Sends one confined photo to the owner-configured vision provider; the user must approve it."),
     ToolPolicy("browser_open_url", CONFIRM, EXTERNAL,
                "Opens one validated public https link externally; the user must approve it."),
     # Slice 108 owner-configured search: external and confirm-gated
@@ -230,6 +236,11 @@ _ARCHITECTURE_POLICIES = (
                "Reads one public page or the phone's own logged-in session; no write."),
     ToolPolicy("reach_transcript", ALLOW, ROUTINE,
                "Reads one subtitle/transcript; honest unavailable when absent."),
+    # Web Design Reviewer (1 Jan 2027): static checks over HTML text the
+    # user provided in-app. Pure local analysis - no render, no fetch, no
+    # write - and the registry verifier re-derives the exact payload.
+    ToolPolicy("web_design_review_html", ALLOW, ROUTINE,
+               "Runs static design checks over user-provided HTML text; pure local analysis, no side effect."),
 )
 
 _BUILTIN_POLICIES = _SHIPPED_POLICIES + _ARCHITECTURE_POLICIES

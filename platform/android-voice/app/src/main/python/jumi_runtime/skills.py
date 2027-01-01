@@ -375,6 +375,26 @@ def default_skills(allowed_tools: list[str]) -> list[Skill]:
             )
         )
 
+    # describe-photo (1 Jan 2027): dynamic like confined_photos - it claims
+    # the vision tool only when the host registered it (confined reader +
+    # owner-configured vision provider). Its one permission is the same
+    # confined-folder read; the tool itself is CONFIRM/EXTERNAL because the
+    # photo is only sent to the provider after the user's explicit approval,
+    # and no provider configured means no skill and no tool at all.
+    if "local_photo_describe" in available:
+        out.append(
+            Skill(
+                name="photo_describe",
+                version="1.0",
+                description="Describe what one photo in the app's own confined photos folder shows using the owner-configured vision provider. Requires the user's confirmation before the photo is sent; unavailable when no vision provider is configured.",
+                tools=("local_photo_describe",),
+                bangla_first=True,
+                enabled=True,
+                examples=("photo ta ki dekha jacche?", "describe this photo"),
+                permissions=("confined_photos.read",),
+            )
+        )
+
     _browser_tools = tuple(
         t for t in ("browser_open_url", "browser_search_web")
         if t in available

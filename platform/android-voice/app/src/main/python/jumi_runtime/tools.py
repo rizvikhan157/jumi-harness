@@ -312,9 +312,11 @@ class ConfinedPhotoReader:
     The extension must agree with the file's magic bytes, symlinks
     and traversals refuse, and oversize files refuse metadata.
     Registration is the caller's choice: a registry built without a
-    reader has no photo tools at all. Describing what a photo shows
-    is NOT done here - no vision tool exists yet (the executor keeps
-    ``describe-photo`` honestly unmapped).
+    reader has no photo tools at all. Describing what a photo shows is
+    NOT done here: `_photo_payload` hands confined bytes only to the
+    gated `local_photo_describe` tool, which exists only with an
+    owner-configured vision provider and always asks for confirmation
+    first (see `vision.py`).
     """
 
     def __init__(self, root: Any) -> None:
@@ -395,6 +397,48 @@ class ConfinedPhotoReader:
         )
         return "%s (%s, %d bytes, sha256:%s)" % (
             name, fmt, len(data), digest[:12])
+
+    def _photo_payload(self, filename: str) -> dict[str, Any]:
+        """Confined bytes for the gated describe-photo tool ONLY.
+
+        Deliberately underscore-private: NOT a registered tool handler and
+        not part of the reader's public surface. Only `vision.PhotoDescribeTool`
+        (and its verifier) call it. It applies exactly the same confinement as `photo_info`
+        (bare image name, symlink/traversal/size/format refusal) and returns
+        the bytes to the caller in memory so the owner-confirmed vision tool
+        can hand them to the configured provider. This method itself returns
+        bytes only to its Python caller and appends no audit row with
+        content; metadata-only logging is the provider's job.
+        """
+        name = self._validate_name(filename)
+        target = self._resolved_target(name)
+        if target.is_symlink() or not target.is_file():
+            raise PermissionDenied("local photo not found")
+        if target.resolve().parent != self._root.resolve():
+            raise PermissionDenied("photo must stay inside the photos directory")
+        try:
+            size = target.stat().st_size
+        except OSError:
+            raise PermissionDenied("local photo not found") from None
+        if size > _LOCAL_PHOTO_MAX_BYTES:
+            raise PermissionDenied("local photo exceeds the size limit")
+        fmt = _sniff_photo_format(self._header(target))
+        ext = "." + name.rsplit(".", 1)[-1].lower()
+        if fmt is None or _LOCAL_PHOTO_EXT_FORMAT.get(ext) != fmt:
+            raise PermissionDenied("local photo is not a supported image")
+        try:
+            data = target.read_bytes()
+        except OSError:
+            raise PermissionDenied("local photo not found") from None
+        if len(data) > _LOCAL_PHOTO_MAX_BYTES:
+            raise PermissionDenied("local photo exceeds the size limit")
+        return {
+            "filename": name,
+            "format": fmt,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest()[:12],
+            "data": data,
+        }
 
     def search_photos(self, name_contains: str = "", format: str = "") -> str:
         """Names-only filtered listing inside the confined folder (cloud-8 Item 8).

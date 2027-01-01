@@ -76,8 +76,8 @@ SENTINEL = "slice94-sentinel-instruction"
 HEAD93 = "7d7f2d69b0089bfb3b6357d8cca0ccbedfbd6710"
 MAIN_HEAD = "5b5c83bf4427126755d8756a6f1edcd2cde2b079"
 PATCH_SHA256 = "cb5463a78339212c1945cc4a06651dd7cea40177e6c5e3180450f5d20189406"
-NOTICES_SHA256 = "baf554edbae019661df4fa04d50ae2e6abf921dbff9c7048cbf7bd2094be99f8"
-NOTICES_BYTES = 382015
+NOTICES_SHA256 = "b607ddfc5a62e453c5dd2f6ad7432ed41c82bf31b6987ed1a3b4c88cf7cc5626"
+NOTICES_BYTES = 382170
 
 
 def _root():
@@ -205,7 +205,9 @@ def test_allowlist_maps_tasks_and_refuses_unmapped_slice94():
     # tool each. Slice 106 supersede: photo reaches the confined
     # metadata tools (list + info); no library/vision tool is faked.
     assert ROLE_TOOLS["file"] == frozenset({"local_file_note_read", "local_file_note_list", "local_file_note_search"})
-    assert ROLE_TOOLS["photo"] == frozenset({"local_photo_list", "local_photo_info", "local_photo_search"})
+    assert ROLE_TOOLS["photo"] == frozenset(
+        {"local_photo_list", "local_photo_info", "local_photo_search",
+         "local_photo_describe"})  # 1 Jan 2027 additive: describe-photo vision tool
     # Slice 108 supersede: owner-configured search joins the role.
     assert ROLE_TOOLS["browser"] == frozenset(
         {"browser_open_url", "browser_search_web"})
