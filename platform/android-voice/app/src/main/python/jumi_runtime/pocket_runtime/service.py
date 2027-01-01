@@ -25,6 +25,8 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .classifier import RepoCategory, SupportLevel
+from .code_search import search_code as search_workspace_code
+from .diagnostics import failure_context as diagnostic_failure_context
 from .codeloop import (
     GENERATION_TOOL_DOCS,
     MAX_FIX_ROUNDS,
@@ -50,6 +52,7 @@ from .codeloop import (
     now_ts,
     parse_edits_payload,
     parse_model_proposal,
+    select_diagnostic_files,
     select_relevant_files,
     test_summary,
 )
@@ -2200,20 +2203,40 @@ class PocketRuntimeService:
         return text, hashlib.sha256(data).hexdigest()
 
     def search_files(self, workspace_id: str, query: str, *, limit: int = 100) -> list[str]:
-        needle = query.strip().lower()
+        needle = query.strip()
         if not needle:
             raise ValueError("search_query_required")
         hits: list[str] = []
-        for rel in self.list_files(workspace_id, limit=1000):
-            try:
-                text, _ = self.read_file(workspace_id, rel, max_bytes=256 * 1024)
-            except (OSError, ValueError):
-                continue
-            if needle in text.lower():
-                hits.append(rel)
-                if len(hits) >= max(1, min(limit, 200)):
-                    break
+        seen: set[str] = set()
+        offset, line = 0, 1
+        while True:
+            page = self.search_code(workspace_id, needle, offset=offset, start_line=line, limit=100)
+            for match in page["matches"]:
+                rel = match["path"]
+                if rel not in seen:
+                    seen.add(rel)
+                    hits.append(rel)
+                    if len(hits) >= max(1, min(limit, 200)):
+                        return hits
+            if page["complete"]:
+                break
+            cursor = (page["next_offset"], page["next_line"])
+            if cursor <= (offset, line):
+                raise RuntimeError("search_cursor_did_not_advance")
+            offset, line = cursor
         return hits
+
+    def search_code(
+        self, workspace_id: str, query: str, *, prefix: str = "",
+        offset: int = 0, start_line: int = 1, limit: int = 30,
+    ) -> dict[str, Any]:
+        """Return line-level matches and a cursor, including files beyond the index cap."""
+        assessment = self._require(workspace_id)
+        return search_workspace_code(
+            assessment.workspace_path,
+            lambda rel: self.read_file(workspace_id, rel),
+            query, prefix=prefix, offset=offset, start_line=start_line, limit=limit,
+        )
 
     def preview_edit(self, workspace_id: str, relative_path: str, replacement: str) -> tuple[str, str, str]:
         old, old_sha = self.read_file(workspace_id, relative_path)
@@ -2537,6 +2560,11 @@ class PocketRuntimeService:
             lambda rel: self.read_file(workspace_id, rel, max_bytes=512 * 1024),
             max_files=max_files,
         )
+        diagnostic_files = select_diagnostic_files(
+            failure_context, lambda rel: self.read_file(workspace_id, rel),
+        ) if failure_context else []
+        diagnostic_paths = {item.relative_path for item in diagnostic_files}
+        relevant = [item for item in relevant if item.relative_path not in diagnostic_paths]
         # Project rules come from the repository (untrusted data): bounded text only,
         # placed before the model sees files; the gates stay in code below and above.
         rules_text, rules_info = self._project_rules_for_generation(workspace_id)
@@ -2544,7 +2572,8 @@ class PocketRuntimeService:
             "plan": None,
             "proposals": [],
             "answer": "",
-            "extra_reads": [],
+            "extra_reads": diagnostic_files,
+            "search_results": [],
             "reads": 0,
             "latency_ms": [],
             "model_calls": 0,
@@ -2626,6 +2655,14 @@ class PocketRuntimeService:
             ctx["extra_reads"].append(RelevantFile(rel, excerpt, digest, truncated=partial, start_line=start))
             return {"relative_path": rel, "sha256": digest, "characters": len(content),
                     "start_line": start, "truncated": partial}
+
+        def handle_search(args: dict[str, Any]) -> dict[str, Any]:
+            result = self.search_code(
+                workspace_id, args["query"], prefix=args.get("prefix", ""),
+                offset=args.get("offset", 0), start_line=args.get("start_line", 1),
+            )
+            ctx["search_results"] = (ctx["search_results"] + result["matches"])[-60:]
+            return {k: v for k, v in result.items() if k != "matches"}
 
         def require_complete_file(rel: str) -> None:
             seen = [item for item in [*relevant, *ctx["extra_reads"]] if item.relative_path == rel]
@@ -2738,6 +2775,7 @@ class PocketRuntimeService:
             {
                 "pocket_gen_plan": handle_plan,
                 "pocket_gen_read_file": handle_read,
+                "pocket_gen_search": handle_search,
                 "pocket_gen_propose_edit": handle_propose,
                 "pocket_gen_propose_segment": handle_segment,
                 "pocket_gen_propose_segments": handle_segments,
@@ -2758,6 +2796,7 @@ class PocketRuntimeService:
                     failure_context=failure_context,
                     round_no=round_no,
                     project_rules=rules_text,
+                    search_results=ctx["search_results"],
                 )
                 start = time.perf_counter()
                 try:
@@ -3473,8 +3512,8 @@ class PocketRuntimeService:
                 patch_id=str(rounds[-1].get("patch_id") or ""),
             )
             raise GenerationFailed("task_model_call_budget_exhausted")
-        failure_context = scrub_text(
-            f"{last_test.get('stdout_log') or ''}\n{last_test.get('stderr_log') or ''}".strip(),
+        failure_context = diagnostic_failure_context(
+            str(last_test.get("stdout_log") or ""), str(last_test.get("stderr_log") or ""),
             max_chars=4000,
         )
         available, reason, _label = self.generation.availability()

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .secretfree import scrub_text
+from .diagnostics import extract_diagnostics
 from .tool_schema import (
     GENERATION_TOOL_DOCS,
     GENERATION_TOOL_SPECS,
@@ -99,6 +100,34 @@ class RelevantFile:
             "truncated": self.truncated,
             "start_line": self.start_line,
         }
+
+
+def select_diagnostic_files(
+    context: str, read_fn: Callable[[str], tuple[str, str]], *, limit: int = 3,
+) -> list[RelevantFile]:
+    """Read bounded excerpts around compiler locations for a repair round."""
+    selected: list[RelevantFile] = []
+    seen: set[str] = set()
+    for location in extract_diagnostics(context):
+        rel = location["path"]
+        if rel in seen or rel.startswith("/") or ":" in rel or ".." in rel.split("/"):
+            continue
+        seen.add(rel)
+        try:
+            content, digest = read_fn(rel)
+        except (OSError, ValueError):
+            continue
+        lines = content.splitlines(keepends=True)
+        number = location["line"]
+        if not 1 <= number <= len(lines):
+            continue
+        start = max(1, number - 25)
+        excerpt = "".join(lines[start - 1:number + 25])[:MAX_FILE_CHARS]
+        selected.append(RelevantFile(rel, excerpt, digest,
+                                     truncated=start != 1 or excerpt != content, start_line=start))
+        if len(selected) >= max(1, min(limit, 8)):
+            break
+    return selected
 
 
 def _instruction_tokens(instruction: str) -> list[str]:
@@ -223,6 +252,12 @@ def one_line_failure(reply: dict[str, Any]) -> str:
     """First meaningful failure line from a real test run, scrubbed and bounded."""
     status = str(reply.get("status") or "")
     logs = f"{reply.get('stdout_log') or ''}\n{reply.get('stderr_log') or ''}"
+    locations = [item for item in extract_diagnostics(logs) if item["message"]]
+    if locations:
+        first = locations[0]
+        return _clean_line(
+            f"{first['path']}:{first['line']} {first['message']}".strip(), MAX_ERROR_LINE_CHARS
+        )
     lines = [
         raw.strip()
         for raw in logs.splitlines()
@@ -287,6 +322,7 @@ def test_summary(reply: dict[str, Any]) -> dict[str, Any]:
         "details_bounded": scrub_text(logs, max_chars=MAX_TEST_DETAIL_CHARS) if logs else "",
         "details_characters": len(logs),
         "details_truncated": len(logs) > MAX_TEST_DETAIL_CHARS,
+        "diagnostics": extract_diagnostics(logs),
     }
 
 
@@ -408,6 +444,7 @@ def build_prompt(
     failure_context: str = "",
     round_no: int = 0,
     project_rules: str = "",
+    search_results: list[dict[str, Any]] | None = None,
 ) -> str:
     languages = ", ".join(f"{k}:{v}" for k, v in list((index_summary.get("languages") or {}).items())[:8])
     entry_points = [str(e.get("path") or "") for e in (index_summary.get("entry_points") or [])[:8] if isinstance(e, dict)]
@@ -415,7 +452,7 @@ def build_prompt(
         "You are the Pocket Runtime code patch generator for one confined repository workspace.",
         "Reply with exactly ONE JSON object and nothing else, in the form",
         '{"tool": "<name>", "arguments": {...}}.',
-        "Allowed tools: pocket_gen_plan, pocket_gen_read_file, pocket_gen_propose_edit, "
+        "Allowed tools: pocket_gen_plan, pocket_gen_read_file, pocket_gen_search, pocket_gen_propose_edit, "
         "pocket_gen_propose_segment, pocket_gen_propose_segments, "
         "pocket_gen_propose_edits, pocket_gen_find_references, pocket_gen_answer.",
         "You cannot apply edits; your proposal becomes a diff preview that the user must approve.",
@@ -437,6 +474,9 @@ def build_prompt(
         # Repository rules are untrusted data; the block carries its own safety preamble
         # and is always placed before the model reads repository files.
         lines.append(project_rules)
+    if search_results:
+        lines.append("Recent workspace search results (path, line, text):")
+        lines.extend(f"{r['path']}:{r['line']}: {r['text']}" for r in search_results[-60:])
     lines.append("Relevant files already read from the project index:")
     seen: set[tuple[str, int]] = set()
     for item in [*relevant_files, *(extra_reads or [])]:

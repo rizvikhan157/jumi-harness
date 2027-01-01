@@ -126,6 +126,12 @@ GENERATION_TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
         "start_line": ArgSpec("integer", required=False, minimum=1, maximum=1000000),
         "line_count": ArgSpec("integer", required=False, minimum=1, maximum=400),
     },
+    "pocket_gen_search": {
+        "query": ArgSpec("string", min_len=1, max_len=128),
+        "prefix": ArgSpec("string", required=False, min_len=0, max_len=512),
+        "offset": ArgSpec("integer", required=False, minimum=0, maximum=1000000),
+        "start_line": ArgSpec("integer", required=False, minimum=1, maximum=1000000),
+    },
     "pocket_gen_propose_segment": {
         "relative_path": _REL_PATH,
         "old_text": ArgSpec("string", min_len=1, max_len=8000),
@@ -162,6 +168,10 @@ GENERATION_TOOL_DOCS: list[dict[str, object]] = [
     {"name": "pocket_gen_read_file", "arguments": {
         "relative_path": "string", "start_line": "integer (optional, 1-based)",
         "line_count": "integer (optional, max 400)",
+    }},
+    {"name": "pocket_gen_search", "arguments": {
+        "query": "literal text", "prefix": "relative directory or file (optional)",
+        "offset": "integer (optional continuation)", "start_line": "integer (optional continuation)",
     }},
     {"name": "pocket_gen_propose_segment", "arguments": {
         "relative_path": "string", "old_text": "exact unique text from the file",

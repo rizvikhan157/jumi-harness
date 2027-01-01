@@ -147,6 +147,10 @@ def _python_plan(workspace: Path) -> TestPlan:
         for rel in rels:
             if "/" not in rel:
                 top.append(rel)
+            elif not rel.startswith("tests/"):
+                # Include nested suites outside the conventional tests directory.
+                # Passing the file avoids accidentally collecting unrelated trees.
+                top.append(rel)
         if not top:
             top = ["tests"]
         targets = tuple(sorted(set(top)))
@@ -157,7 +161,13 @@ def _python_plan(workspace: Path) -> TestPlan:
             command=(python_exe, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets),
             targets=targets,
         )
-    start = "tests" if any(f.relative_to(workspace).as_posix().startswith("tests/") for f in files) else "."
+    parents = {f.parent.relative_to(workspace).as_posix() for f in files}
+    if len(parents) == 1:
+        start = next(iter(parents))
+    elif all(p == "tests" or p.startswith("tests/") for p in parents):
+        start = "tests"
+    else:
+        return _blocked("unittest_multiple_test_directories:install_pytest", "python_unittest")
     return TestPlan(
         status="ready",
         reason="unittest",
