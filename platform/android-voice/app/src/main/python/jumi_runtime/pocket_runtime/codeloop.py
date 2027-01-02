@@ -458,6 +458,8 @@ def build_prompt(
         "You cannot apply edits; your proposal becomes a diff preview that the user must approve.",
         "For a multi-file change call pocket_gen_propose_edits once with a JSON array of "
         '{"relative_path", "replacement"} objects; call pocket_gen_find_references to locate callers first.',
+        "A replacement may target a new relative path to create a file. "
+        "Include the complete content for each new file in the proposal.",
         f"Workspace: {workspace_id}",
         f"Instruction: {instruction}",
         f"Project languages: {languages}",

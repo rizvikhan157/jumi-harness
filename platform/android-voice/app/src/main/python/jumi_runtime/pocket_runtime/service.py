@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 
 from .classifier import RepoCategory, SupportLevel
 from .code_search import search_code as search_workspace_code
+from .code_graph import call_references, definitions as graph_definitions, traverse as traverse_graph
 from .diagnostics import failure_context as diagnostic_failure_context
 from .codeloop import (
     GENERATION_TOOL_DOCS,
@@ -2156,6 +2157,25 @@ class PocketRuntimeService:
         index = self.workspace_index(workspace_id)
         return index_find_references(index, symbol, limit=limit)
 
+    def lookup_definitions(self, workspace_id: str, symbol: str) -> dict[str, Any]:
+        if not symbol or len(symbol) > 256:
+            raise ValueError("invalid_symbol")
+        return graph_definitions(self.workspace_index(workspace_id), symbol)
+
+    def lookup_calls(self, workspace_id: str, symbol: str, *, limit: int = 100) -> dict[str, Any]:
+        if not symbol or len(symbol) > 256:
+            raise ValueError("invalid_symbol")
+        return call_references(self.workspace_index(workspace_id), symbol, limit=limit)
+
+    def dependency_paths(self, workspace_id: str, relative_path: str, *,
+                         max_nodes: int = 100, max_depth: int = 4) -> dict[str, Any]:
+        index = self.workspace_index(workspace_id)
+        result = traverse_graph(index.get("dependency_graph") or {}, relative_path,
+                                max_nodes=max_nodes, max_depth=max_depth)
+        result["index_truncated"] = bool(index.get("truncated"))
+        result["analysis_complete"] = bool((index.get("dependency_graph") or {}).get("complete"))
+        return result
+
     # -- workspace files (no-model fast path) ------------------------------
 
     def _file_path(self, workspace_id: str, relative_path: str) -> tuple[ImportAssessment, Path]:
@@ -2239,10 +2259,17 @@ class PocketRuntimeService:
         )
 
     def preview_edit(self, workspace_id: str, relative_path: str, replacement: str) -> tuple[str, str, str]:
-        old, old_sha = self.read_file(workspace_id, relative_path)
+        _, path = self._file_path(workspace_id, relative_path)
+        if path.exists():
+            old, old_sha = self.read_file(workspace_id, relative_path)
+        else:
+            old, old_sha = "", ""
         if len(replacement.encode("utf-8")) > 512 * 1024:
             raise ValueError("replacement_too_large")
         diff = build_unified_diff(old, replacement, relative_path)
+        if not old_sha:
+            diff = (diff.replace(f"--- a/{relative_path}\n", "--- /dev/null\n", 1)
+                    if diff else f"Create empty file {relative_path}\n")
         new_sha = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
         return old_sha, new_sha, diff[:128 * 1024]
 
@@ -2275,6 +2302,15 @@ class PocketRuntimeService:
                 pass
             item[key] = ""
 
+    @staticmethod
+    def _publish_new_file(tmp: str, path: Path) -> None:
+        # Windows rename refuses an existing destination. POSIX rename replaces
+        # it, so use a hard link for exclusive publication there.
+        if os.name == "nt":
+            os.rename(tmp, path)
+        else:
+            os.link(tmp, path)
+
     def _rollback_edits(self, staged: list[dict[str, Any]]) -> bool:
         """Best-effort restore of every file this set already replaced."""
         restored = True
@@ -2283,6 +2319,9 @@ class PocketRuntimeService:
                 continue
             tmp_name = ""
             try:
+                if item["backup"] is None:
+                    item["path"].unlink()
+                    continue
                 fd, tmp_name = tempfile.mkstemp(prefix=".jumi-rollback-", dir=str(item["path"].parent))
                 with os.fdopen(fd, "wb") as out:
                     out.write(item["backup"])
@@ -2334,13 +2373,24 @@ class PocketRuntimeService:
             rel = raw.get("relative_path")
             replacement = raw.get("replacement")
             expected = raw.get("expected_sha256")
+            operation = raw.get("operation", "write")
+            if operation not in ("write", "delete"):
+                raise ValueError("invalid_edit_operation")
+            if operation == "delete" and replacement != "":
+                raise ValueError("invalid_delete_replacement")
             if type(rel) is not str or type(replacement) is not str or type(expected) is not str:
                 raise ValueError("invalid_edit_set")
             if rel in seen_paths:
                 raise ValueError("duplicate_edit_path")
             seen_paths.add(rel)
             _assessment, path = self._file_path(workspace_id, rel)
-            _old, actual_sha = self.read_file(workspace_id, rel)
+            if path.exists():
+                _old, actual_sha = self.read_file(workspace_id, rel)
+                backup = path.read_bytes()
+            else:
+                actual_sha, backup = "", None
+            if operation == "delete" and backup is None:
+                raise RuntimeError("edit_conflict_file_missing")
             if actual_sha != expected:
                 raise RuntimeError("edit_conflict_file_changed_since_preview")
             payload = replacement.encode("utf-8")
@@ -2351,7 +2401,8 @@ class PocketRuntimeService:
                     "relative_path": rel,
                     "path": path,
                     "payload": payload,
-                    "backup": path.read_bytes(),
+                    "backup": backup,
+                    "operation": operation,
                     "replaced": False,
                     "tmp": "",
                 }
@@ -2370,9 +2421,9 @@ class PocketRuntimeService:
             [
                 {
                     "relative_path": item["relative_path"],
-                    "existed_before": True,
-                    "preimage_text": item["backup"].decode("utf-8"),
-                    "post_exists": True,
+                    "existed_before": item["backup"] is not None,
+                    "preimage_text": item["backup"].decode("utf-8") if item["backup"] is not None else "",
+                    "post_exists": item["operation"] != "delete",
                     "post_text": item["payload"].decode("utf-8"),
                 }
                 for item in staged
@@ -2385,6 +2436,9 @@ class PocketRuntimeService:
         # Stage every temp file before touching any real file.
         try:
             for item in staged:
+                item["path"].parent.mkdir(parents=True, exist_ok=True)
+                if item["operation"] == "delete":
+                    continue
                 fd, tmp_name = tempfile.mkstemp(prefix=".jumi-edit-", dir=str(item["path"].parent))
                 item["tmp"] = tmp_name
                 with os.fdopen(fd, "wb") as out:
@@ -2392,7 +2446,23 @@ class PocketRuntimeService:
                     out.flush()
                     os.fsync(out.fileno())
             for item in staged:
-                os.replace(item["tmp"], item["path"])
+                if item["backup"] is not None:
+                    if not item["path"].is_file() or item["path"].read_bytes() != item["backup"]:
+                        raise RuntimeError("edit_conflict_file_changed_since_preview")
+                if item["operation"] == "delete":
+                    if item["backup"] is None:
+                        raise RuntimeError("edit_conflict_file_missing")
+                    item["path"].unlink()
+                elif item["backup"] is None:
+                    try:
+                        self._publish_new_file(item["tmp"], item["path"])
+                    except FileExistsError as exc:
+                        raise RuntimeError("edit_conflict_file_changed_since_preview") from exc
+                    item["replaced"] = True
+                    if os.path.exists(item["tmp"]):
+                        os.unlink(item["tmp"])
+                else:
+                    os.replace(item["tmp"], item["path"])
                 item["tmp"] = ""
                 item["replaced"] = True
         except BaseException as exc:
@@ -2419,7 +2489,8 @@ class PocketRuntimeService:
         )
         self._assessments[workspace_id] = updated
         self._reindex_workspace(workspace_id, updated.workspace_path)
-        return [hashlib.sha256(item["payload"]).hexdigest() for item in staged]
+        return ["" if item["operation"] == "delete" else hashlib.sha256(item["payload"]).hexdigest()
+                for item in staged]
 
     # -- egress ------------------------------------------------------------
 
@@ -2585,6 +2656,8 @@ class PocketRuntimeService:
             # Hunks are parsed from the unscrubbed, untruncated diff so the
             # review cards and the apply path share one exact structure.
             try:
+                if not old_sha:
+                    raise HunkParseError("new_file_requires_whole_file_review")
                 parsed_hunks = parse_hunks(diff)
                 hunk_error = ""
             except HunkParseError as exc:
@@ -3770,6 +3843,82 @@ class PocketRuntimeService:
         self._mark_stale(str(patch_id), patch)
         self._fail_task_preview(patch, reason)
 
+    def propose_file_operations(self, workspace_id: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
+        """Preview writes, creates and renames as one approval-bound file set.
+
+        A rename is represented by a source deletion and destination creation.
+        Approval uses the same patch path as generated edits.
+        """
+        self._require(workspace_id)
+        if not isinstance(operations, list) or not 1 <= len(operations) <= MAX_PROPOSED_FILES:
+            raise ValueError("invalid_edit_set")
+        files: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def add(rel: str, op: str, replacement: str = "") -> None:
+            if rel in seen or len(files) >= MAX_PROPOSED_FILES:
+                raise ValueError("duplicate_or_excessive_edit_path")
+            _, path = self._file_path(workspace_id, rel)
+            exists = path.exists()
+            if (op == "create" and exists) or (op in ("edit", "delete") and not exists):
+                raise RuntimeError("edit_conflict_file_changed_since_preview")
+            seen.add(rel)
+            old, old_sha = self.read_file(workspace_id, rel) if exists else ("", "")
+            if op == "delete":
+                new_sha = ""
+                diff = build_unified_diff(old, "", rel).replace(f"+++ b/{rel}\n", "+++ /dev/null\n", 1)
+                diff = diff or f"Delete empty file {rel}\n"
+            else:
+                _, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
+            hunks = []
+            error = "whole_file_operation" if op != "edit" else ""
+            digest = ""
+            try:
+                parsed = parse_hunks(diff)
+                hunks, digest = public_hunks(parsed), hunk_digest(parsed)
+            except HunkParseError as exc:
+                if not error:
+                    error = exc.code
+            hunks = [{**card, "text": scrub_text(card["text"], max_chars=32 * 1024)} for card in hunks]
+            files.append({"relative_path": rel, "operation": "delete" if op == "delete" else "write",
+                          "replacement": replacement, "old_sha256": old_sha, "new_sha256": new_sha,
+                          "diff": scrub_text(diff, max_chars=128 * 1024), "explanation": op, "hunks": hunks,
+                          "hunk_digest": digest, "hunk_error": error})
+
+        for operation in operations:
+            if not isinstance(operation, dict):
+                raise ValueError("invalid_file_operation")
+            op, rel = operation.get("operation"), operation.get("relative_path")
+            if not isinstance(rel, str):
+                raise ValueError("invalid_file_operation")
+            if op == "rename":
+                dest = operation.get("destination")
+                if not isinstance(dest, str) or dest == rel:
+                    raise ValueError("invalid_rename")
+                content, _ = self.read_file(workspace_id, rel)
+                add(rel, "delete")
+                add(dest, "create", content)
+            elif op in ("edit", "create"):
+                content = operation.get("replacement")
+                if not isinstance(content, str):
+                    raise ValueError("invalid_file_operation")
+                add(rel, op, content)
+            else:
+                raise ValueError("invalid_file_operation")
+        binding = self._git_binding(workspace_id)
+        patch_id = new_hex_id()
+        patch = {"patch_id": patch_id, "workspace_id": workspace_id, "task_id": "",
+                 "status": "previewed", "kind": "direct", "files": files,
+                 "relative_path": files[0]["relative_path"], "replacement": files[0]["replacement"],
+                 "old_sha256": files[0]["old_sha256"], "new_sha256": files[0]["new_sha256"],
+                 "diff": "".join(f["diff"] for f in files)[:128 * 1024],
+                 "diff_sha256": self._diff_digest(files), "created_ts": now_ts(),
+                 "is_git": binding["is_git"], "base_branch": binding["branch"], "base_head": binding["head"]}
+        self.patches.save(patch_id, patch)
+        return {"status": "previewed", "patch_id": patch_id, "files": [
+            {k: v for k, v in f.items() if k != "replacement"} for f in files
+        ], "diff_sha256": patch["diff_sha256"]}
+
     def approve_patch(
         self,
         workspace_id: str,
@@ -3816,8 +3965,15 @@ class PocketRuntimeService:
         for f in files:
             rel = str(f.get("relative_path") or "")
             replacement = str(f.get("replacement") or "")
+            operation = str(f.get("operation") or "write")
             try:
-                old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
+                if operation == "delete":
+                    _, old_sha = self.read_file(workspace_id, rel)
+                    new_sha = ""
+                elif operation == "write":
+                    old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
+                else:
+                    raise ValueError("invalid_edit_operation")
             except (OSError, ValueError, KeyError):
                 self._stale_preview(patch_id, patch, "edit_conflict_file_changed_since_preview")
                 raise RuntimeError("edit_conflict_file_changed_since_preview")
@@ -3825,7 +3981,8 @@ class PocketRuntimeService:
                 self._stale_preview(patch_id, patch, "edit_conflict_file_changed_since_preview")
                 raise RuntimeError("edit_conflict_file_changed_since_preview")
             expected_edits.append(
-                {"relative_path": rel, "replacement": replacement, "expected_sha256": old_sha}
+                {"relative_path": rel, "replacement": replacement, "expected_sha256": old_sha,
+                 "operation": operation}
             )
         if "diff_sha256" in patch and self._diff_digest(files) != patch.get("diff_sha256"):
             self._stale_preview(patch_id, patch, "edit_conflict_diff_changed_since_preview")
@@ -3860,6 +4017,13 @@ class PocketRuntimeService:
         per_file: list[dict[str, Any]] = []
         for f, digest in zip(files, digests):
             rel = str(f["relative_path"])
+            if f.get("operation") == "delete":
+                _, path = self._file_path(workspace_id, rel)
+                absent = not path.exists()
+                per_file.append({"relative_path": rel, "digest_matches": digest == "",
+                                 "content_sha_matches": absent, "index_rebuilt": absent,
+                                 "index_has_path": rel not in (index.get("paths") or [])})
+                continue
             content, sha = self.read_file(workspace_id, rel)
             try:
                 mtime_ns = (assessment.workspace_path / rel).stat().st_mtime_ns
@@ -3891,6 +4055,7 @@ class PocketRuntimeService:
             and post["index_has_path"]
         )
         patch["postcondition"] = post
+        patch["undo_id"] = str(undo_context.get("undo_id") or "")
         if not verified:
             patch["status"] = "applied_unverified"
             self.patches.save(str(patch_id), patch)
@@ -3934,6 +4099,7 @@ class PocketRuntimeService:
                 for f in files
             ],
             "file_count": len(files),
+            "undo_id": patch["undo_id"],
             "verified": verified,
             "postcondition": post,
             "kind": str(patch.get("kind") or ""),
@@ -4167,6 +4333,8 @@ class PocketRuntimeService:
         if patch.get("status") != "previewed":
             raise RuntimeError("patch_not_awaiting_approval")
         files = self._patch_files(patch)
+        if any(f.get("hunk_error") == "whole_file_operation" for f in files):
+            raise RuntimeError("whole_file_operation_requires_file_approval")
         valid_ids = {
             self._hunk_id(file_index, card["index"])
             for file_index, entry in enumerate(files)
@@ -5530,6 +5698,12 @@ class PocketRuntimeService:
             "pocket_generate_patch": lambda a: self.generate_patch(
                 a["workspace_id"], a["instruction"], max_files=a.get("max_files", 4)
             ),
+            "pocket_propose_file_operations": lambda a: self.propose_file_operations(
+                a["workspace_id"], json.loads(a["operations_json"])
+            ),
+            "pocket_lookup_definitions": lambda a: self.lookup_definitions(a["workspace_id"], a["symbol"]),
+            "pocket_lookup_calls": lambda a: self.lookup_calls(a["workspace_id"], a["symbol"]),
+            "pocket_dependency_paths": lambda a: self.dependency_paths(a["workspace_id"], a["relative_path"]),
             "pocket_task_fix": lambda a: self.generate_fix(
                 a["workspace_id"], a.get("task_id") or ""
             ),

@@ -17,11 +17,13 @@ import tokenize
 from pathlib import Path
 from typing import Any
 
+from .code_graph import dependency_graph, source_facts
+
 SKIP_DIRS = frozenset({".git", ".tmp", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"})
 MAX_FILES = 5000
 MAX_SCAN_BYTES = 256 * 1024
 MAX_SYMBOLS_PER_FILE = 200
-INDEX_VERSION = 3
+INDEX_VERSION = 6
 MAX_REFS_PER_FILE = 20
 MAX_REFERENCES = 4000
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
@@ -244,7 +246,8 @@ def _symbol_kind(line: str, language: str) -> str:
 
 def _scan_text(full: Path) -> str:
     try:
-        raw = full.read_bytes()[:MAX_SCAN_BYTES]
+        with full.open("rb") as stream:
+            raw = stream.read(MAX_SCAN_BYTES)
     except OSError:
         return ""
     if b"\x00" in raw[:4096]:
@@ -285,6 +288,40 @@ def _extract_references(text: str, known_names: dict[str, str], own_names: set[s
     return out
 
 
+def _python_import_targets(text: str, rel: str, paths: set[str]) -> dict[str, str]:
+    """Resolve explicit Python imports against workspace modules when unambiguous."""
+    if "import " not in text:
+        return {}
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    targets: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        parts = (node.module or "").split(".") if node.module else []
+        if node.level:
+            parent = rel.split("/")[:-1]
+            if node.level > len(parent) + 1:
+                continue
+            parts = parent[:len(parent) - node.level + 1] + parts
+            prefixes = ["/".join(parts)]
+        else:
+            module = "/".join(parts)
+            prefixes = [module, "src/" + module]
+        candidates = {candidate for prefix in prefixes
+                      for candidate in (prefix + ".py", prefix + "/__init__.py")
+                      if candidate in paths}
+        if len(candidates) != 1:
+            continue
+        target = next(iter(candidates))
+        for alias in node.names:
+            if alias.name != "*":
+                targets[alias.asname or alias.name] = target
+    return targets
+
+
 def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[str, Any]:
     root = Path(root).resolve()
     files: list[str] = []
@@ -321,26 +358,39 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         languages[language] = languages.get(language, 0) + 1
         full = root / rel
         try:
-            mtime_ns = full.stat().st_mtime_ns
+            stat = full.stat()
+            mtime_ns = stat.st_mtime_ns
+            size = stat.st_size
         except OSError:
             continue
         prev = previous_files.get(rel)
         if (
             prev
             and prev.get("mtime_ns") == mtime_ns
+            and prev.get("size") == size
             and prev.get("language") == language
             and "references" in prev
         ):
             entry = prev
         else:
             file_symbols: list[dict[str, Any]] = []
+            facts = None
             if language in _SYMBOL_PATTERNS:
-                file_symbols = _extract_symbols(rel, language, _scan_text(full))
+                text = _scan_text(full)
+                file_symbols = _extract_symbols(rel, language, text)
+                if language in ("Python", "Kotlin"):
+                    facts = source_facts(rel, text)
+                    if size > MAX_SCAN_BYTES:
+                        facts["complete"] = False
+                    if language == "Kotlin":
+                        file_symbols = facts["declarations"]
             entry = {
                 "language": language,
                 "mtime_ns": mtime_ns,
+                "size": size,
                 "symbols": file_symbols,
                 "references": None,
+                "source_facts": facts,
             }
         file_map[rel] = entry
         for sym in entry.get("symbols", []):
@@ -352,14 +402,20 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
     # symbol in one file invalidates every file's cached references.
     definitions: dict[str, str] = {}
     for sym in symbols:
-        definitions.setdefault(str(sym["name"]), str(sym["path"]))
+        name, path = str(sym["name"]), str(sym["path"])
+        if name not in definitions:
+            definitions[name] = path
+        elif definitions[name] != path:
+            definitions[name] = ""
     definitions_sig = hashlib.sha256(
-        "|".join(sorted(f"{name}:{path}" for name, path in definitions.items())).encode("utf-8")
+        ("|".join(sorted(f"{name}:{path}" for name, path in definitions.items()))
+         + "\n" + "|".join(path for path in files if path.endswith(".py"))).encode("utf-8")
     ).hexdigest()
     references_cache_ok = bool(
         existing and existing.get("definitions_sig") == definitions_sig
     )
     references: list[dict[str, Any]] = []
+    path_set = set(files)
     for rel in files:
         entry = file_map.get(rel)
         if entry is None:
@@ -367,7 +423,13 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         refs = entry.get("references")
         if refs is None or not references_cache_ok:
             own_names = {str(s.get("name") or "") for s in entry.get("symbols", [])}
-            refs = _extract_references(_scan_text(root / rel), definitions, own_names, entry["language"])
+            text = _scan_text(root / rel)
+            imports = _python_import_targets(text, rel, path_set) if entry["language"] == "Python" else {}
+            known = {**definitions, **imports}
+            refs = _extract_references(text, known, own_names, entry["language"])
+            if imports:
+                refs = [{**ref, "defined_in": imports.get(ref["name"], definitions.get(ref["name"], ""))}
+                        for ref in refs]
             entry["references"] = refs
         for ref in refs:
             if len(references) >= MAX_REFERENCES:
@@ -377,7 +439,7 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
                     "name": ref["name"],
                     "path": rel,
                     "line": ref.get("line"),
-                    "defined_in": definitions.get(ref["name"], ""),
+                    "defined_in": ref.get("defined_in", definitions.get(ref["name"], "")),
                 }
             )
         if len(references) >= MAX_REFERENCES:
@@ -394,6 +456,10 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         "paths": files,
         "symbols": symbols,
         "references": references,
+        "dependency_graph": dependency_graph({
+            rel: entry["source_facts"] for rel, entry in file_map.items()
+            if isinstance(entry.get("source_facts"), dict)
+        }),
         "definitions_sig": definitions_sig,
     }
 

@@ -30,6 +30,7 @@ class ArgSpec:
 _ID = ArgSpec("string", min_len=1, max_len=64, pattern=r"^[0-9a-fA-F-]+$")
 _REL_PATH = ArgSpec("string", min_len=1, max_len=512)
 _QUERY = ArgSpec("string", min_len=1, max_len=128)
+_SYMBOL = ArgSpec("string", min_len=1, max_len=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SHA = ArgSpec("string", required=False, min_len=1, max_len=40, pattern=r"^[0-9a-fA-F]{1,40}$")
 _REV = ArgSpec("string", required=False, min_len=1, max_len=64, pattern=r"^[A-Za-z0-9._/-]+$")
 _ACTION = ArgSpec("string", min_len=1, max_len=20, enum=("pause", "resume", "stop", "take_control"))
@@ -95,6 +96,13 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
         "instruction": _INSTRUCTION,
         "max_files": ArgSpec("integer", required=False, minimum=1, maximum=8),
     },
+    "pocket_propose_file_operations": {
+        "workspace_id": _ID,
+        "operations_json": ArgSpec("string", min_len=2, max_len=512 * 1024),
+    },
+    "pocket_lookup_definitions": {"workspace_id": _ID, "symbol": _SYMBOL},
+    "pocket_lookup_calls": {"workspace_id": _ID, "symbol": _SYMBOL},
+    "pocket_dependency_paths": {"workspace_id": _ID, "relative_path": _REL_PATH},
     "pocket_task_fix": {"workspace_id": _ID, "task_id": _TASK_ID},
     "pocket_approve_patch": {
         "workspace_id": _ID,
@@ -111,7 +119,6 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
 }
 
 _EDIT_REPLACEMENT = ArgSpec("string", min_len=0, max_len=256 * 1024)
-_SYMBOL = ArgSpec("string", min_len=1, max_len=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # The only tool calls a generation model may emit.  There is deliberately no
 # apply/edit-on-disk tool: a model can plan, read and propose a replacement,
