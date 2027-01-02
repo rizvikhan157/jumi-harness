@@ -251,6 +251,7 @@ class PocketRuntimeActivity : Activity() {
         var recoveryTasks: List<PocketRecovery.Task> = emptyList()
         var refreshRecovery: (() -> Unit)? = null
         var openIdeFile: ((String, String, Int) -> Unit)? = null
+        var refreshGitStateFn: ((String) -> Unit)? = null
         var openedTaskKey = ""
         var syncingNoticeToggle = false
         var testDetailsShown = false
@@ -616,7 +617,7 @@ class PocketRuntimeActivity : Activity() {
                                     } else {
                                         "Mark resolved refused: ${reply.reason.ifBlank { "unknown" }}"
                                     }
-                                    refreshGitState(wid)
+                                    refreshGitStateFn?.invoke(wid)
                                 }
                             }
                         }
@@ -687,6 +688,7 @@ class PocketRuntimeActivity : Activity() {
                 }
             }
         }
+        refreshGitStateFn = { wid -> refreshGitState(wid) }
 
         fun renderRulesState(reply: JumiCoreBridge.PocketReply) {
             if (!reply.ok) {
