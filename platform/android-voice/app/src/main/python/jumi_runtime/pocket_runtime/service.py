@@ -2258,12 +2258,15 @@ class PocketRuntimeService:
             query, prefix=prefix, offset=offset, start_line=start_line, limit=limit,
         )
 
-    def preview_edit(self, workspace_id: str, relative_path: str, replacement: str) -> tuple[str, str, str]:
+    def preview_edit(self, workspace_id: str, relative_path: str, replacement: str, *,
+                     allow_create: bool = False) -> tuple[str, str, str]:
         _, path = self._file_path(workspace_id, relative_path)
         if path.exists():
             old, old_sha = self.read_file(workspace_id, relative_path)
-        else:
+        elif allow_create:
             old, old_sha = "", ""
+        else:
+            raise ValueError("file_missing_or_too_large")
         if len(replacement.encode("utf-8")) > 512 * 1024:
             raise ValueError("replacement_too_large")
         diff = build_unified_diff(old, replacement, relative_path)
@@ -3869,7 +3872,7 @@ class PocketRuntimeService:
                 diff = build_unified_diff(old, "", rel).replace(f"+++ b/{rel}\n", "+++ /dev/null\n", 1)
                 diff = diff or f"Delete empty file {rel}\n"
             else:
-                _, new_sha, diff = self.preview_edit(workspace_id, rel, replacement)
+                _, new_sha, diff = self.preview_edit(workspace_id, rel, replacement, allow_create=op == "create")
             hunks = []
             error = "whole_file_operation" if op != "edit" else ""
             digest = ""
@@ -3971,7 +3974,9 @@ class PocketRuntimeService:
                     _, old_sha = self.read_file(workspace_id, rel)
                     new_sha = ""
                 elif operation == "write":
-                    old_sha, new_sha, _diff = self.preview_edit(workspace_id, rel, replacement)
+                    old_sha, new_sha, _diff = self.preview_edit(
+                        workspace_id, rel, replacement, allow_create=f.get("old_sha256") == ""
+                    )
                 else:
                     raise ValueError("invalid_edit_operation")
             except (OSError, ValueError, KeyError):
