@@ -288,7 +288,8 @@ def _extract_references(text: str, known_names: dict[str, str], own_names: set[s
     return out
 
 
-def _python_import_targets(text: str, rel: str, paths: set[str]) -> dict[str, str]:
+def _python_import_targets(text: str, rel: str, paths: set[str],
+                           symbols_by_path: dict[str, set[str]]) -> dict[str, str]:
     """Resolve explicit Python imports against workspace modules when unambiguous."""
     if "import " not in text:
         return {}
@@ -317,7 +318,7 @@ def _python_import_targets(text: str, rel: str, paths: set[str]) -> dict[str, st
             continue
         target = next(iter(candidates))
         for alias in node.names:
-            if alias.name != "*":
+            if alias.name in symbols_by_path.get(target, set()):
                 targets[alias.asname or alias.name] = target
     return targets
 
@@ -416,6 +417,9 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
     )
     references: list[dict[str, Any]] = []
     path_set = set(files)
+    symbols_by_path: dict[str, set[str]] = {}
+    for symbol in symbols:
+        symbols_by_path.setdefault(str(symbol["path"]), set()).add(str(symbol["name"]))
     for rel in files:
         entry = file_map.get(rel)
         if entry is None:
@@ -424,7 +428,7 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
         if refs is None or not references_cache_ok:
             own_names = {str(s.get("name") or "") for s in entry.get("symbols", [])}
             text = _scan_text(root / rel)
-            imports = _python_import_targets(text, rel, path_set) if entry["language"] == "Python" else {}
+            imports = _python_import_targets(text, rel, path_set, symbols_by_path) if entry["language"] == "Python" else {}
             known = {**definitions, **imports}
             refs = _extract_references(text, known, own_names, entry["language"])
             if imports:

@@ -53,3 +53,13 @@ def test_fact_and_traversal_caps_are_explicit():
     graph = {"edges": {"a": ["b"], "b": ["c"], "c": ["a"]}}
     assert traverse(graph, "a", max_depth=1)["truncated"]
     assert not traverse(graph, "missing")["found"]
+
+
+def test_ambiguous_unimported_names_have_no_guessed_owner(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"class Widget: pass\n")
+    (tmp_path / "b.py").write_bytes(b"class Widget: pass\n")
+    (tmp_path / "caller.py").write_bytes(b"value = Widget()\n")
+    index = build_index(tmp_path)
+    assert len(definitions(index, "Widget")["candidates"]) == 2
+    refs = [r for r in index["references"] if r["path"] == "caller.py" and r["name"] == "Widget"]
+    assert refs and refs[0]["defined_in"] == ""

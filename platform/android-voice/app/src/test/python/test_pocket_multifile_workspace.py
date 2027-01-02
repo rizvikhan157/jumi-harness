@@ -491,9 +491,7 @@ class TestCrossFileReferences(_Base):
         rows = {(r["name"], r["path"]): r for r in first["references"]}
         self.assertIn(("quadruple", "tests/test_calc.py"), rows)
         self.assertEqual(rows[("quadruple", "tests/test_calc.py")]["defined_in"], "app/use.py")
-        # A new definition appears in app/calc.py; the CALLER file
-        # (tests/test_calc.py) is untouched but its cached references must not
-        # stay bound to the old definition owner.
+        # A second definition must not override the caller's explicit import.
         calc = src / "app" / "calc.py"
         calc.write_text(
             "def double(value):\n    return value * 3\n\ndef quadruple(value):\n    return value * 4\n",
@@ -501,7 +499,7 @@ class TestCrossFileReferences(_Base):
         )
         second = build_index(src, existing=first)
         rows2 = {(r["name"], r["path"]): r for r in second["references"]}
-        self.assertEqual(rows2[("quadruple", "tests/test_calc.py")]["defined_in"], "app/calc.py")
+        self.assertEqual(rows2[("quadruple", "tests/test_calc.py")]["defined_in"], "app/use.py")
         self.assertEqual(
             {d["path"] for d in find_references(second, "quadruple")["definitions"]},
             {"app/calc.py", "app/use.py"},
@@ -537,7 +535,7 @@ class TestCrossFileReferences(_Base):
         svc.apply_edit(
             wid,
             "tests/test_calc.py",
-            content.replace("from app.use import quadruple\n", "").replace(
+            content.replace("\r\n", "\n").replace("from app.use import quadruple\n", "").replace(
                 "    def test_quadruple(self):\n        self.assertEqual(quadruple(2), 8)\n", ""
             ),
             expected_sha256=sha,
