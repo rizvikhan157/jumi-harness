@@ -1,0 +1,289 @@
+{
+  "command": [
+    "gradle",
+    ":app:assembleDebug",
+    "--no-daemon",
+    "--stacktrace"
+  ],
+  "cwd": "platform/android-voice",
+  "diagnostic_count": 25,
+  "diagnostics": [
+    {
+      "column": 14,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 24,
+      "message": "Parameter 'channel' is never used",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 31,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 24,
+      "message": "Parameter 'action' is never used",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 24,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 33,
+      "message": "Variable 'code' initializer is redundant",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 24,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 34,
+      "message": "Variable 'body' initializer is redundant",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 28,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 35,
+      "message": "Variable 'finalUrl' initializer is redundant",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 22,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 178,
+      "message": "Parameter 'reason' is never used",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/AndroidReachSessionHost.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 19,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 183,
+      "message": "Unnecessary safe call on a non-null receiver of type PyObject?",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 473,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 562,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 685,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 718,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 744,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 787,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 829,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 890,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 956,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1018,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1226,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1360,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1492,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1559,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1616,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1648,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1688,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    },
+    {
+      "column": 38,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 1965,
+      "message": "Elvis operator (?:) always returns the left operand of non-nullable type (Mutable)Map<PyObject!, PyObject!>",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/ChaquopyVoiceTransport.kt",
+      "source": "compiler"
+    }
+  ],
+  "duration_seconds": 284.628,
+  "exit_code": 0,
+  "failed_gradle_task": "",
+  "failure_class": "",
+  "kind": "build",
+  "log_bytes": 24094,
+  "log_truncated": false,
+  "missing_tools": [],
+  "reason": "",
+  "run_id": "01517eabbfe7",
+  "status": "passed",
+  "steps": [
+    {
+      "argv": [
+        "gradle",
+        ":app:assembleDebug",
+        "--no-daemon",
+        "--stacktrace"
+      ],
+      "duration_seconds": 284.628,
+      "exit_code": 0,
+      "spawn_error": "",
+      "timed_out": false
+    }
+  ],
+  "task": "gradle_app_assemble_debug",
+  "timed_out": false
+}

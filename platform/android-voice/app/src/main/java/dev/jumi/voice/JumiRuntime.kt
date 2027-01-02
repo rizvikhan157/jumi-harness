@@ -1714,8 +1714,10 @@ object JumiRuntime {
             thermalStatus: Int,
             batteryPercent: Int,
             charging: Boolean,
+            memoryLow: Boolean?,
+            memoryAvailRatio: Double?,
         ): JumiCoreBridge.PocketReply =
-            wireMap("pocket_device_state", thermalStatus, batteryPercent, charging)
+            wireMap("pocket_device_state", thermalStatus, batteryPercent, charging, memoryLow, memoryAvailRatio)
                 ?.let { WireReplyParsers.pocket(it) }
                 ?: JumiCoreBridge.PocketReply(ok = false, reason = "runtime_not_ready")
 

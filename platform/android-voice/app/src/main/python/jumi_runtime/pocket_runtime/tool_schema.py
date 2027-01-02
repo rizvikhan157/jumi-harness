@@ -166,6 +166,8 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
         "run_id": ArgSpec("string", min_len=8, max_len=32, pattern=_HEX_SUFFIX),
         "user_confirmed": ArgSpec("boolean", required=True),
     },
+    "pocket_perf_status": {},
+    "pocket_reindex": {"workspace_id": _ID},
 }
 
 _EDIT_REPLACEMENT = ArgSpec("string", min_len=0, max_len=256 * 1024)

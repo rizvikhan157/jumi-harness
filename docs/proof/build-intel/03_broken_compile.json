@@ -1,0 +1,49 @@
+{
+  "command": [
+    "gradle",
+    ":app:assembleDebug",
+    "--no-daemon",
+    "--stacktrace"
+  ],
+  "cwd": "platform/android-voice",
+  "diagnostic_count": 1,
+  "diagnostics": [
+    {
+      "column": 39,
+      "in_index": true,
+      "in_workspace": true,
+      "line": 275,
+      "message": "Type mismatch: inferred type is String but Int was expected",
+      "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/BanglishNormalizer.kt",
+      "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/BanglishNormalizer.kt",
+      "source": "compiler"
+    }
+  ],
+  "duration_seconds": 23.781,
+  "exit_code": 1,
+  "failed_gradle_task": ":app:compileDebugKotlin",
+  "failure_class": "build_failure",
+  "kind": "build",
+  "log_bytes": 31375,
+  "log_truncated": false,
+  "missing_tools": [],
+  "reason": ":app:compileDebugKotlin",
+  "run_id": "069f19f5735a",
+  "status": "failed",
+  "steps": [
+    {
+      "argv": [
+        "gradle",
+        ":app:assembleDebug",
+        "--no-daemon",
+        "--stacktrace"
+      ],
+      "duration_seconds": 23.781,
+      "exit_code": 1,
+      "spawn_error": "",
+      "timed_out": false
+    }
+  ],
+  "task": "gradle_app_assemble_debug",
+  "timed_out": false
+}

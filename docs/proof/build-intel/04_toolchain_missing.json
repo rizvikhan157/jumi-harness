@@ -1,0 +1,29 @@
+{
+  "command": [
+    "gradle",
+    ":app:assembleDebug",
+    "--no-daemon",
+    "--stacktrace"
+  ],
+  "cwd": "platform/android-voice",
+  "diagnostic_count": 0,
+  "diagnostics": [],
+  "duration_seconds": 0.0,
+  "exit_code": null,
+  "failed_gradle_task": "",
+  "failure_class": "toolchain_missing",
+  "kind": "build",
+  "log_bytes": 0,
+  "log_truncated": false,
+  "missing_tools": [
+    "java",
+    "gradle",
+    "android_sdk"
+  ],
+  "reason": "toolchain_missing:java,gradle,android_sdk",
+  "run_id": "aadb7abd1425",
+  "status": "not_run",
+  "steps": [],
+  "task": "gradle_app_assemble_debug",
+  "timed_out": false
+}

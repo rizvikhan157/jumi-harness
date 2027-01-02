@@ -81,6 +81,23 @@ object PocketDeviceSeatTest {
         check("reply parser maps pacing_state", bridge.contains("map[\"pacing_state\"]"))
         check("activity reads device thermal probe", activity.contains("DeviceThermalProbe"))
         check("activity sends device state before inspect", activity.contains("pocketDeviceState("))
+        // #8 memory pressure signals: real platform API read, honest null when unknown.
+        val memoryInput = DeviceThermalProbe.PacingInput(
+            0, 80, false, true, memoryLow = false, memoryAvailRatio = 0.25,
+        )
+        val memoryJson = DeviceThermalProbe.stateJson(memoryInput)
+        check("state json carries memory signals",
+            memoryJson.contains("\"memory_low\":false") &&
+                memoryJson.contains("\"memory_avail_ratio\":0.2500"))
+        val unknownMemoryJson = DeviceThermalProbe.stateJson(DeviceThermalProbe.PacingInput(0, 80, false))
+        check("unknown memory stays null, never 0",
+            unknownMemoryJson.contains("\"memory_low\":null") &&
+                unknownMemoryJson.contains("\"memory_avail_ratio\":null"))
+        check("activity reads ActivityManager memory info",
+            activity.contains("ACTIVITY_SERVICE") && activity.contains("MemoryInfo") &&
+                activity.contains("memoryAvailRatio"))
+        check("transport forwards memory signals",
+            chaquopy.contains("memoryLow") && runtime.contains("memoryLow"))
         check("activity shows git clone mode", activity.contains("sourceMode"))
         check("activity wires git log button", activity.contains("pocket_git_log_button"))
         check("activity wires pause/resume/take-control", activity.contains("take_control"))

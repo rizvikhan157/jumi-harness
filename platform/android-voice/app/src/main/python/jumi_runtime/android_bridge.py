@@ -6462,10 +6462,18 @@ def pocket_job_control(workspace_id, action):
         return _hub_fail(_pocket_reason(exc))
 
 
-def pocket_device_state(thermal_status=0, battery_percent=100, charging=False):
+def pocket_device_state(
+    thermal_status=0, battery_percent=100, charging=False, memory_low=None, memory_avail_ratio=None
+):
     try:
         reply = _ensure_hub().pocket.set_device_state(
-            _int_arg(thermal_status, -1), _int_arg(battery_percent, -1), _bool_arg(charging)
+            _int_arg(thermal_status, -1),
+            _int_arg(battery_percent, -1),
+            _bool_arg(charging),
+            memory_low=memory_low if isinstance(memory_low, bool) else None,
+            memory_avail_ratio=memory_avail_ratio
+            if isinstance(memory_avail_ratio, (int, float)) and not isinstance(memory_avail_ratio, bool)
+            else None,
         )
         pacing = reply.get("visible", "")
         return {

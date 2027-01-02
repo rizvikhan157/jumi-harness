@@ -96,6 +96,17 @@ Execution boundary: build commands are not routed through
 `IsolatedWorkspaceRunner` (its allowlist refuses Gradle by design); they run
 as bounded host subprocesses and require explicit per-call confirmation.
 
+**Proof (no longer "not proven" on the host side):** four real Gradle runs
+were executed through `build_intel.run_task` (via
+`run_build_task(..., user_confirmed=True)`) on a JDK 17 + Gradle 8.7 +
+Android SDK 34 host against a disposable copy at `23032b1`. Records:
+`docs/proof/build-intel/` (`01517eabbfe7` debug APK passed, exit 0;
+`38e220d6f155` lite APK `-PjumiLite=true` passed, exit 0; `069f19f5735a`
+deliberate compile error -> `failed` / `build_failure` with
+`BanglishNormalizer.kt:275` diagnostic `in_index = true`; `aadb7abd1425`
+toolchain missing -> `not_run` / `toolchain_missing`). Full write-up:
+`docs/JUMI_CODES_3_AND_8.md`.
+
 ## #4 Autonomous coding loop
 
 The seated plan -> edit -> test -> fix -> verify loop is unchanged in shape
@@ -118,11 +129,13 @@ after one fix round, third proposal never consumed), stale approval mid-loop
 
 ## Honest limits
 
-- Tasks 5-8 are untouched.
+- Tasks 5-8 are outside this document's original scope; 5-7 are seated
+  separately and 8 is covered in `docs/JUMI_CODES_3_AND_8.md`.
 - A physical phone test and any benchmark claim remain separate, unproven
   steps.
-- This sandbox has no `java`/`gradle`/`kotlinc`/`cargo`/Android SDK, so the
-  Gradle, kotlinc, and cargo tasks are reported `not_run` /
-  `toolchain_missing` here; they are proven green by CI at the pushed HEAD.
-  The real host run proven in acceptance is the Node relay test suite; the
-  Python suite is run separately (see CI logs).
+- The Gradle tasks were later proven green through `build_intel.run_task` on a
+  real JDK 17 + Gradle 8.7 + Android SDK 34 host against a disposable copy
+  (records in `docs/proof/build-intel/`, see `docs/JUMI_CODES_3_AND_8.md`) and
+  by CI at the pushed HEAD. Without a toolchain they still report `not_run` /
+  `toolchain_missing` with the exact tool names. The kotlinc and cargo tasks
+  were not part of that host proof.

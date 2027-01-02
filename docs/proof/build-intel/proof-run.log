@@ -1,0 +1,14 @@
+PROOF_WORKSPACE id=7d90c306fe31 path=/tmp/proof/state/7d90c306fe31
+PROOF_CHECK detect:gradle_app_assemble_debug ok {"command": ["gradle", ":app:assembleDebug", "--no-daemon", "--stacktrace"], "cwd": "platform/android-voice", "found": true, "toolchain": {"available": true, "missing_tools": []}}
+PROOF_CHECK detect:gradle_app_assemble_debug_jumilite ok {"command": ["gradle", ":app:assembleDebug", "-PjumiLite=true", "--no-daemon", "--stacktrace"], "cwd": "platform/android-voice", "found": true, "toolchain": {"available": true, "missing_tools": []}}
+PROOF_RECORD {"diagnostic_count": 25, "duration_seconds": 284.628, "exit_code": 0, "failure_class": "", "missing_tools": [], "record": "01_debug_apk", "run_id": "01517eabbfe7", "status": "passed", "task": "gradle_app_assemble_debug"}
+PROOF_CHECK run1_debug_passed ok {"exit_code": 0, "failure_class": "", "reason": "", "status": "passed"}
+PROOF_RECORD {"diagnostic_count": 0, "duration_seconds": 20.531, "exit_code": 0, "failure_class": "", "missing_tools": [], "record": "02_lite_apk", "run_id": "38e220d6f155", "status": "passed", "task": "gradle_app_assemble_debug_jumilite"}
+PROOF_CHECK run2_lite_passed ok {"exit_code": 0, "failure_class": "", "reason": "", "status": "passed"}
+PROOF_MUTATION file=platform/android-voice/app/src/main/java/dev/jumi/voice/BanglishNormalizer.kt line=275 text=fun jumiBuildIntelProofProbe(): Int = "deliberate-proof-error"
+PROOF_RECORD {"diagnostic_count": 1, "duration_seconds": 23.781, "exit_code": 1, "failure_class": "build_failure", "missing_tools": [], "record": "03_broken_compile", "run_id": "069f19f5735a", "status": "failed", "task": "gradle_app_assemble_debug"}
+PROOF_CHECK run3_failed_build_failure ok {"exit_code": 1, "failed_gradle_task": ":app:compileDebugKotlin", "failure_class": "build_failure", "status": "failed"}
+PROOF_CHECK run3_diagnostic_exact_file_line_in_index ok {"expected": "platform/android-voice/app/src/main/java/dev/jumi/voice/BanglishNormalizer.kt:275", "first": {"column": 39, "in_index": true, "in_workspace": true, "line": 275, "message": "Type mismatch: inferred type is String but Int was expected", "path": "platform/android-voice/app/src/main/java/dev/jumi/voice/BanglishNormalizer.kt", "path_original": "/tmp/proof/state/7d90c306fe31/platform/android-voice/app/src/main/java/dev/jumi/voice/BanglishNormalizer.kt", "source": "compiler"}}
+PROOF_RECORD {"diagnostic_count": 0, "duration_seconds": 0.0, "exit_code": null, "failure_class": "toolchain_missing", "missing_tools": ["java", "gradle", "android_sdk"], "record": "04_toolchain_missing", "run_id": "aadb7abd1425", "status": "not_run", "task": "gradle_app_assemble_debug"}
+PROOF_CHECK run4_toolchain_missing_not_run ok {"exit_code": null, "failure_class": "toolchain_missing", "missing_tools": ["java", "gradle", "android_sdk"], "status": "not_run"}
+PROOF_RESULT ok=True failures=0

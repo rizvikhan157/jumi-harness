@@ -1253,8 +1253,13 @@ class JumiCoreBridge(private val context: Context) {
         fun pocketSearchFiles(workspaceId: String, query: String): PocketReply = PocketReply(ok = false, reason = "unavailable")
         fun pocketPreviewEdit(workspaceId: String, relativePath: String, replacement: String): PocketReply = PocketReply(ok = false, reason = "unavailable")
         fun pocketApplyEdit(workspaceId: String, relativePath: String, replacement: String, expectedSha256: String, userConfirmed: Boolean): PocketReply = PocketReply(ok = false, reason = "unavailable")
-        fun pocketDeviceState(thermalStatus: Int, batteryPercent: Int, charging: Boolean): PocketReply =
-            PocketReply(ok = false, reason = "unavailable")
+        fun pocketDeviceState(
+            thermalStatus: Int,
+            batteryPercent: Int,
+            charging: Boolean,
+            memoryLow: Boolean? = null,
+            memoryAvailRatio: Double? = null,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
         fun pocketGitLog(workspaceId: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
         fun pocketGitStatus(workspaceId: String): PocketReply =

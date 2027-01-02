@@ -22,6 +22,9 @@ object DeviceThermalProbe {
         val batteryPercent: Int,
         val charging: Boolean,
         val valid: Boolean = true,
+        // Optional memory pressure (ActivityManager.MemoryInfo): null = unknown.
+        val memoryLow: Boolean? = null,
+        val memoryAvailRatio: Double? = null,
     )
 
     data class Decision(
@@ -69,10 +72,17 @@ object DeviceThermalProbe {
         val decision = decide(input)
         val thermal = input.thermalStatus.coerceIn(0, 6)
         val battery = input.batteryPercent.coerceIn(0, 100)
+        // Unknown stays null (never 0) so Python records it as "unknown".
+        val memoryLow = input.memoryLow?.toString() ?: "null"
+        val memoryRatio = input.memoryAvailRatio
+            ?.takeIf { it in 0.0..1.0 }
+            ?.let { String.format(java.util.Locale.US, "%.4f", it) } ?: "null"
         return "{" +
             "\"thermal_status\":$thermal," +
             "\"battery_percent\":$battery," +
             "\"charging\":${input.charging}," +
+            "\"memory_low\":$memoryLow," +
+            "\"memory_avail_ratio\":$memoryRatio," +
             "\"action\":\"${decision.action}\"," +
             "\"reason\":\"${decision.reason}\"," +
             "\"visible\":\"${visible(input, decision)}\"" +

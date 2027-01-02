@@ -27,6 +27,9 @@ class DeviceState:
     battery_percent: int = 100
     charging: bool = False
     source: str = "unknown"
+    # Memory signals are optional: None means "unknown" unless the host sent them.
+    memory_low: bool | None = None
+    memory_avail_ratio: float | None = None
 
     @staticmethod
     def from_value(value: Any) -> "DeviceState":
@@ -34,11 +37,18 @@ class DeviceState:
             return value
         if isinstance(value, dict):
             try:
+                memory_low = value.get("memory_low")
+                memory_avail = value.get("memory_avail_ratio")
                 return DeviceState(
                     thermal_status=int(value.get("thermal_status", 0)),
                     battery_percent=int(value.get("battery_percent", 100)),
                     charging=bool(value.get("charging", False)),
                     source=str(value.get("source", "host"))[:32],
+                    memory_low=memory_low if isinstance(memory_low, bool) else None,
+                    memory_avail_ratio=float(memory_avail)
+                    if isinstance(memory_avail, (int, float)) and not isinstance(memory_avail, bool)
+                    and 0.0 <= float(memory_avail) <= 1.0
+                    else None,
                 )
             except (TypeError, ValueError):
                 return DeviceState(source="invalid_host_state")
@@ -119,7 +129,16 @@ class ThermalPacer:
         )
 
 
-def parse_device_state_payload(thermal_status: Any, battery_percent: Any, charging: Any) -> DeviceState:
+def parse_device_state_payload(
+    thermal_status: Any,
+    battery_percent: Any,
+    charging: Any,
+    *,
+    memory_low: Any = None,
+    memory_avail_ratio: Any = None,
+    memory_avail_bytes: Any = None,
+    memory_total_bytes: Any = None,
+) -> DeviceState:
     try:
         thermal = int(thermal_status)
     except (TypeError, ValueError):
@@ -130,9 +149,24 @@ def parse_device_state_payload(thermal_status: Any, battery_percent: Any, chargi
         battery = -1
     if thermal < 0 or thermal > 6 or battery < 0 or battery > 100:
         return DeviceState(source="invalid_host_state")
+    low = memory_low if isinstance(memory_low, bool) else None
+    ratio: float | None = None
+    if isinstance(memory_avail_ratio, (int, float)) and not isinstance(memory_avail_ratio, bool):
+        if 0.0 <= float(memory_avail_ratio) <= 1.0:
+            ratio = round(float(memory_avail_ratio), 4)
+    elif (
+        isinstance(memory_avail_bytes, (int, float))
+        and isinstance(memory_total_bytes, (int, float))
+        and not isinstance(memory_avail_bytes, bool)
+        and not isinstance(memory_total_bytes, bool)
+        and float(memory_total_bytes) > 0
+    ):
+        ratio = round(max(0.0, min(1.0, float(memory_avail_bytes) / float(memory_total_bytes))), 4)
     return DeviceState(
         thermal_status=thermal,
         battery_percent=battery,
         charging=bool(charging),
         source="android_host",
+        memory_low=low,
+        memory_avail_ratio=ratio,
     )

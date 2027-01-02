@@ -1765,8 +1765,11 @@ class ChaquopyVoiceTransport : JumiCoreBridge.VoiceTransport,
         thermalStatus: Int,
         batteryPercent: Int,
         charging: Boolean,
+        memoryLow: Boolean?,
+        memoryAvailRatio: Double?,
     ): JumiCoreBridge.PocketReply = pocketCall(
         "pocket_device_state", thermalStatus, batteryPercent, charging,
+        memoryLow, memoryAvailRatio,
     )
 
     override fun pocketGitLog(workspaceId: String): JumiCoreBridge.PocketReply =

@@ -1,0 +1,40 @@
+{
+  "command": [
+    "gradle",
+    ":app:assembleDebug",
+    "-PjumiLite=true",
+    "--no-daemon",
+    "--stacktrace"
+  ],
+  "cwd": "platform/android-voice",
+  "diagnostic_count": 0,
+  "diagnostics": [],
+  "duration_seconds": 20.531,
+  "exit_code": 0,
+  "failed_gradle_task": "",
+  "failure_class": "",
+  "kind": "build",
+  "log_bytes": 8093,
+  "log_truncated": false,
+  "missing_tools": [],
+  "reason": "",
+  "run_id": "38e220d6f155",
+  "status": "passed",
+  "steps": [
+    {
+      "argv": [
+        "gradle",
+        ":app:assembleDebug",
+        "-PjumiLite=true",
+        "--no-daemon",
+        "--stacktrace"
+      ],
+      "duration_seconds": 20.531,
+      "exit_code": 0,
+      "spawn_error": "",
+      "timed_out": false
+    }
+  ],
+  "task": "gradle_app_assemble_debug_jumilite",
+  "timed_out": false
+}

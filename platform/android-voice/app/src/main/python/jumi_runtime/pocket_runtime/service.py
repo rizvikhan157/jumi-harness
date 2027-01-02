@@ -99,6 +99,15 @@ from .index import WorkspaceIndexStore, find_references as index_find_references
 from .isolated_runner import infer_toolchain
 from .jobs import JobControlError, PocketJob, PocketJobRunner, PocketJobStore
 from .pacing import DeviceState, PacingDecision, ThermalPacer, parse_device_state_payload
+from .perf_budget import (
+    PROFILE_PAUSED,
+    PROFILE_THROTTLED,
+    SIGNAL_UNKNOWN,
+    PerfBudget,
+    PerfRecordStore,
+    PressureSignals,
+    new_perf_record,
+)
 from .project_rules import (
     ProjectRulesStore,
     public_rules_state,
@@ -299,6 +308,10 @@ class PocketRuntimeService:
         self._credential_resolver = credential_resolver or resolve_custody_credential
         self._device_state_provider = device_state_provider
         self.pacer = pacer or ThermalPacer()
+        self.perf = PerfBudget(self.pacer)
+        self._perf_store = PerfRecordStore(self.root / "_state" / "perf")
+        self._perf_heavy_lock = threading.RLock()
+        self._perf_active: str = ""
         self._device_state = DeviceState(source="unknown")
         self._pacing_state: PacingDecision = self.pacer.decide(self._device_state)
         self._sleeper: Callable[[float], None] = time.sleep
@@ -2376,9 +2389,84 @@ class PocketRuntimeService:
 
     def _reindex_workspace(self, workspace_id: str, workspace_path: Path) -> dict[str, Any]:
         """Rebuild the project index and re-read project rules when hashes changed."""
-        index = self.indexes.build_and_save(workspace_id, workspace_path)
-        self.rules.refresh(workspace_id, Path(workspace_path))
+        plan = self.perf_plan()
+        limits = {
+            "profile": plan.profile,
+            "caps_reduced": plan.caps_reduced,
+            "index_max_files": plan.caps["index_max_files"],
+            "index_max_symbols_per_file": plan.caps["index_max_symbols_per_file"],
+            "index_max_references": plan.caps["index_max_references"],
+        }
+        # Serialized behind any running heavy job (reentrant inside build/test).
+        with self._perf_heavy_lock:
+            index = self.indexes.build_and_save(workspace_id, workspace_path, limits=limits)
+            self.rules.refresh(workspace_id, Path(workspace_path))
         return index
+
+    def reindex_workspace(self, workspace_id: str) -> dict[str, Any]:
+        """Explicit heavy index rebuild: paused/deferred under pressure, capped when throttled."""
+        assessment = self._require_for_job(workspace_id)
+        gate = self._perf_begin(workspace_id, "index", "reindex")
+        if not gate["proceed"]:
+            self._perf_record(
+                workspace_id=workspace_id,
+                kind="index",
+                task="reindex",
+                outcome=gate["status"],
+                duration_seconds=0.0,
+                plan=gate["plan"],
+                signals_before=gate["signals_before"],
+                pause_reason=gate["reason"],
+                events=gate["events"],
+                resumed_by_user=gate["resumed_by_user"],
+            )
+            return {
+                "workspace_id": workspace_id,
+                "status": gate["status"],
+                "reason": gate["reason"],
+                "paused": gate["status"] == "paused",
+                "recovery_task_id": gate["recovery_task_id"],
+                "file_count": 0,
+                "truncated": False,
+                "budget_truncated": False,
+                "perf": gate["plan"].as_dict(),
+            }
+        started = time.monotonic()
+        try:
+            self._perf_throttle_sleep(gate["plan"])
+            index = self._reindex_workspace(workspace_id, assessment.workspace_path)
+            self._perf_record(
+                workspace_id=workspace_id,
+                kind="index",
+                task="reindex",
+                outcome="completed",
+                duration_seconds=time.monotonic() - started,
+                plan=gate["plan"],
+                signals_before=gate["signals_before"],
+                events=gate["events"],
+                resumed_by_user=gate["resumed_by_user"],
+                detail={
+                    "file_count": int(index.get("file_count") or 0),
+                    "truncated": bool(index.get("truncated")),
+                    "budget_truncated": bool(index.get("budget_truncated")),
+                },
+            )
+            return {
+                "workspace_id": workspace_id,
+                "status": "completed",
+                "reason": "",
+                "paused": False,
+                "recovery_task_id": gate["recovery_task_id"],
+                "file_count": int(index.get("file_count") or 0),
+                "truncated": bool(index.get("truncated")),
+                "budget_profile": str(index.get("budget_profile") or gate["plan"].profile),
+                "budget_caps_reduced": bool(index.get("budget_caps_reduced")),
+                "budget_truncated": bool(index.get("budget_truncated")),
+                "budget_caps": dict(index.get("budget_caps") or {}),
+                "perf": gate["plan"].as_dict(),
+            }
+        finally:
+            self._perf_end()
 
     def workspace_index(self, workspace_id: str, *, rebuild: bool = False) -> dict[str, Any]:
         assessment = self._require(workspace_id)
@@ -2451,8 +2539,21 @@ class PocketRuntimeService:
         }
 
     def search_index(self, workspace_id: str, query: str, *, limit: int = 50) -> dict[str, Any]:
+        plan = self.perf_plan()
+        cap = int(plan.caps.get("search_index_limit") or 200)
+        effective = max(1, min(int(limit), cap))
         index = self.workspace_index(workspace_id)
-        return search_index(index, query, limit=limit)
+        result = search_index(
+            index,
+            query,
+            limit=effective,
+            max_limit=cap,
+            budget_profile=plan.profile,
+            caps_reduced=plan.caps_reduced,
+        )
+        result["requested_limit"] = int(limit)
+        result["budget_capped"] = bool(int(limit) > effective)
+        return result
 
     def find_references(self, workspace_id: str, symbol: str, *, limit: int = 50) -> dict[str, Any]:
         """Resolve a symbol's definitions and cross-file references from the index."""
@@ -2554,11 +2655,20 @@ class PocketRuntimeService:
     ) -> dict[str, Any]:
         """Return line-level matches and a cursor, including files beyond the index cap."""
         assessment = self._require(workspace_id)
-        return search_workspace_code(
+        plan = self.perf_plan()
+        requested = int(limit)
+        page_cap = int(plan.caps.get("search_code_page") or 100)
+        effective = max(1, min(requested, page_cap))
+        result = search_workspace_code(
             assessment.workspace_path,
             lambda rel: self.read_file(workspace_id, rel),
-            query, prefix=prefix, offset=offset, start_line=start_line, limit=limit,
+            query, prefix=prefix, offset=offset, start_line=start_line, limit=effective,
         )
+        result["effective_limit"] = effective
+        result["budget_profile"] = plan.profile
+        result["budget_capped"] = bool(requested > effective)
+        result["truncated_by_budget"] = bool(plan.caps_reduced and requested > effective)
+        return result
 
     def preview_edit(self, workspace_id: str, relative_path: str, replacement: str, *,
                      allow_create: bool = False) -> tuple[str, str, str]:
@@ -3047,6 +3157,22 @@ class PocketRuntimeService:
     ) -> dict[str, Any]:
         phase = str(record.get("phase") or "")
         task_id = str(record["task_id"])
+        if str(record.get("kind") or "") == "perf_paused":
+            # #8 pause checkpoint: an explicit, confirmed resume authorizes one
+            # rerun of the deferred heavy task (pressure still has to allow it
+            # unless the user's confirmation is what unblocks it).
+            detail = dict(record.get("detail") or {})
+            self.recovery.update(task_id, detail={"resume_confirmed": True}, bump_resume=True)
+            return {
+                **base,
+                "phase": str(record.get("phase") or "pre_test"),
+                "status": "confirmed_resume",
+                "reason": "",
+                "resumed": True,
+                "perf_kind": str(detail.get("perf_kind") or ""),
+                "perf_task": str(detail.get("perf_task") or ""),
+                "next": "re-run " + str(detail.get("perf_task") or "heavy task"),
+            }
         if phase == "pre_apply":
             state = self._recovery_ops_state(record)
             if state["mismatched"]:
@@ -3323,13 +3449,39 @@ class PocketRuntimeService:
 
     # -- pacing ------------------------------------------------------------
 
-    def set_device_state(self, thermal_status: Any, battery_percent: Any, charging: Any) -> dict[str, Any]:
-        state = parse_device_state_payload(thermal_status, battery_percent, charging)
+    def set_device_state(
+        self,
+        thermal_status: Any,
+        battery_percent: Any,
+        charging: Any,
+        *,
+        memory_low: Any = None,
+        memory_avail_ratio: Any = None,
+        memory_avail_bytes: Any = None,
+        memory_total_bytes: Any = None,
+    ) -> dict[str, Any]:
+        state = parse_device_state_payload(
+            thermal_status,
+            battery_percent,
+            charging,
+            memory_low=memory_low,
+            memory_avail_ratio=memory_avail_ratio,
+            memory_avail_bytes=memory_avail_bytes,
+            memory_total_bytes=memory_total_bytes,
+        )
         if state.source != "android_host":
-            return {"ok": False, "reason": "invalid_device_state", **self.pacing_state()}
+            return {**self.pacing_state(), "ok": False, "reason": "invalid_device_state"}
         self._device_state = state
         self._pacing_state = self.pacer.decide(state)
-        return {"ok": True, **self.pacing_state()}
+        plan = self.perf.evaluate(PressureSignals.from_value(state))
+        return {
+            "ok": True,
+            **self.pacing_state(),
+            "perf_profile": plan.profile,
+            "perf_pause_reason": plan.pause_reason,
+            "perf_caps_reduced": plan.caps_reduced,
+            "perf_reasons": list(plan.reasons),
+        }
 
     def _current_device_state(self) -> DeviceState:
         provider = self._device_state_provider
@@ -3365,6 +3517,215 @@ class PocketRuntimeService:
                 "source": state.source,
             },
         }
+
+    # -- performance budget (#8) -------------------------------------------
+
+    def current_pressure_signals(self) -> PressureSignals:
+        return PressureSignals.from_value(self._current_device_state())
+
+    def perf_plan(self):
+        return self.perf.evaluate(self.current_pressure_signals())
+
+    def perf_status(self) -> dict[str, Any]:
+        """Minimal visible readout: pressure (or unknown), active caps, pause reason."""
+        plan = self.perf_plan()
+        records = self._perf_store.list(limit=1)
+        last = records[0] if records else None
+        paused = [
+            {
+                "task_id": str(task.get("task_id") or ""),
+                "kind": str((task.get("detail") or {}).get("perf_kind") or ""),
+                "task": str((task.get("detail") or {}).get("perf_task") or ""),
+                "reason": str((task.get("detail") or {}).get("pause_reason") or ""),
+                "resume_confirmed": bool((task.get("detail") or {}).get("resume_confirmed")),
+                "updated_ts": float(task.get("updated_ts") or 0.0),
+            }
+            for task in self.recovery.scan()
+            if task.get("kind") == "perf_paused" and task.get("status") == "active"
+        ]
+        signals = plan.signals
+        known = signals.source not in (SIGNAL_UNKNOWN, "") and signals.thermal_status is not None
+        return {
+            "profile": plan.profile,
+            "pressure": "known" if known else "unknown",
+            "pause_reason": plan.pause_reason,
+            "delay_seconds": plan.delay_seconds,
+            "active_caps": dict(plan.caps),
+            "caps_reduced": plan.caps_reduced,
+            "truncated_by_budget": plan.caps_reduced,
+            "reasons": list(plan.reasons),
+            "signals": signals.as_dict(),
+            "paused_tasks": paused,
+            "active_heavy": self._perf_active,
+            "last_record": None
+            if last is None
+            else {
+                key: last.get(key)
+                for key in (
+                    "record_id",
+                    "kind",
+                    "task",
+                    "outcome",
+                    "profile",
+                    "duration_seconds",
+                    "pause_reason",
+                    "resumed_by_user",
+                    "created_ts",
+                )
+            },
+            "record_count": self._perf_store.count(),
+            "honesty": "No diagnostics recorded"
+            if last is None
+            else "Only recorded signals are reported; unknown means the signal was unavailable.",
+        }
+
+    def _perf_record(
+        self,
+        *,
+        workspace_id: str,
+        kind: str,
+        task: str,
+        outcome: str,
+        duration_seconds: float,
+        plan: Any,
+        signals_before: PressureSignals,
+        pause_reason: str = "",
+        events: list[dict[str, Any]] | None = None,
+        resumed_by_user: bool = False,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        record = new_perf_record(
+            record_id=new_hex_id(),
+            workspace_id=workspace_id,
+            kind=kind,
+            task=task,
+            outcome=outcome,
+            duration_seconds=duration_seconds,
+            signals_before=signals_before,
+            signals_after=self.current_pressure_signals(),
+            plan=plan,
+            pause_reason=pause_reason,
+            events=events,
+            resumed_by_user=resumed_by_user,
+            detail=detail,
+        )
+        return self._perf_store.save(record)
+
+    def _journal_perf_pause(self, workspace_id: str, kind: str, task_name: str, plan: Any) -> str:
+        task_id = new_hex_id()
+        try:
+            self.recovery.write_task(
+                kind="perf_paused",
+                task_id=task_id,
+                workspace_id=workspace_id,
+                phase="pre_test",
+                detail={
+                    "perf_kind": kind,
+                    "perf_task": task_name,
+                    "pause_reason": plan.pause_reason,
+                    "profile": plan.profile,
+                    "signals": plan.signals.as_dict(),
+                    "caps": dict(plan.caps),
+                    "resume_confirmed": False,
+                },
+            )
+        except Exception:  # noqa: BLE001 - the pause is still reported without a journal
+            return ""
+        return task_id
+
+    def _confirmed_perf_resumes(self, workspace_id: str, kind: str, task_name: str) -> list[dict[str, Any]]:
+        try:
+            tasks = self.recovery.scan()
+        except Exception:  # noqa: BLE001
+            return []
+        return [
+            task
+            for task in tasks
+            if task.get("kind") == "perf_paused"
+            and task.get("status") == "active"
+            and task.get("workspace_id") == workspace_id
+            and str((task.get("detail") or {}).get("perf_kind") or "") == kind
+            and str((task.get("detail") or {}).get("perf_task") or "") == task_name
+            and bool((task.get("detail") or {}).get("resume_confirmed"))
+        ]
+
+    def _consume_confirmed_perf_resume(self, workspace_id: str, kind: str, task_name: str) -> str:
+        """A recovery.py resume the user explicitly confirmed authorizes one rerun."""
+        candidates = self._confirmed_perf_resumes(workspace_id, kind, task_name)
+        if not candidates:
+            return ""
+        chosen = sorted(candidates, key=lambda t: float(t.get("updated_ts") or 0.0))[-1]
+        task_id = str(chosen.get("task_id") or "")
+        try:
+            self.recovery.finish(
+                task_id, "completed", detail={"resumed": True, "perf_task": task_name, "perf_kind": kind}
+            )
+        except (RecoveryUnavailable, ValueError):
+            return ""
+        return task_id
+
+    def _perf_begin(self, workspace_id: str, kind: str, task_name: str) -> dict[str, Any]:
+        """Evaluate the budget before heavy work; pause, defer or take the heavy slot."""
+        signals_before = self.current_pressure_signals()
+        plan = self.perf.evaluate(signals_before)
+        confirmed = bool(self._confirmed_perf_resumes(workspace_id, kind, task_name))
+        if plan.profile == PROFILE_PAUSED and not confirmed:
+            journal_id = self._journal_perf_pause(workspace_id, kind, task_name, plan)
+            return {
+                "proceed": False,
+                "status": "paused",
+                "reason": plan.pause_reason,
+                "recovery_task_id": journal_id,
+                "plan": plan,
+                "signals_before": signals_before,
+                "events": [
+                    {"event": "pause", "recovery_task_id": journal_id, "reason": plan.pause_reason}
+                ],
+                "resumed_by_user": False,
+            }
+        if not self._perf_heavy_lock.acquire(blocking=False):
+            return {
+                "proceed": False,
+                "status": "deferred",
+                "reason": "heavy_busy",
+                "recovery_task_id": "",
+                "plan": plan,
+                "signals_before": signals_before,
+                "events": [],
+                "resumed_by_user": False,
+            }
+        resumed_task_id = self._consume_confirmed_perf_resume(workspace_id, kind, task_name) if confirmed else ""
+        events: list[dict[str, Any]] = []
+        if resumed_task_id:
+            events.append(
+                {"event": "resume", "recovery_task_id": resumed_task_id, "by": "user_confirmed"}
+            )
+        self._perf_active = f"{kind}:{task_name}"
+        return {
+            "proceed": True,
+            "status": "",
+            "reason": "",
+            "recovery_task_id": resumed_task_id,
+            "plan": plan,
+            "signals_before": signals_before,
+            "events": events,
+            "resumed_by_user": bool(resumed_task_id),
+        }
+
+    def _perf_end(self) -> None:
+        self._perf_active = ""
+        try:
+            self._perf_heavy_lock.release()
+        except RuntimeError:
+            pass
+
+    def _perf_throttle_sleep(self, plan: Any) -> None:
+        if (
+            plan.profile == PROFILE_THROTTLED
+            and plan.signals.source not in (SIGNAL_UNKNOWN, "")
+            and plan.delay_seconds > 0
+        ):
+            self._sleeper(min(float(plan.delay_seconds), 2.0))
 
     # -- generation loop, patch approval, background tests -----------------
 
@@ -6378,11 +6739,65 @@ class PocketRuntimeService:
             "toolchain": plan.toolchain,
             "approved": True,
         }
-        job = self.jobs.create("test", ["discover", "run", "finalize"], workspace_id=workspace_id, meta=meta)
-        final = self._run_test_job(job.job_id)
-        reply = self._test_reply_from_job(final, plan)
-        self._record_task_test(resolved_task, reply)
-        return reply
+        gate = self._perf_begin(workspace_id, "test", "run_tests")
+        if not gate["proceed"]:
+            if gate["status"] == "paused":
+                # A real, paused test job (never executed) so the seated job
+                # control flow (pause reason, take_control, stop) still applies.
+                job = self.jobs.create(
+                    "test", ["discover", "run", "finalize"], workspace_id=workspace_id, meta=meta
+                )
+                paused_job = self.jobs.request_pause(job.job_id, reason=gate["reason"])
+                reply = self._test_reply_from_job(paused_job, plan)
+            else:
+                reply = self._test_blocked_reply(workspace_id, gate["reason"], toolchain=plan.toolchain)
+                reply["status"] = gate["status"]
+                reply["blocked"] = False
+            reply["recovery_task_id"] = gate["recovery_task_id"]
+            reply["paused_reason"] = gate["reason"]
+            reply["paused"] = gate["status"] == "paused"
+            reply["perf"] = gate["plan"].as_dict()
+            self._perf_record(
+                workspace_id=workspace_id,
+                kind="test",
+                task="run_tests",
+                outcome=gate["status"],
+                duration_seconds=0.0,
+                plan=gate["plan"],
+                signals_before=gate["signals_before"],
+                pause_reason=gate["reason"],
+                events=gate["events"],
+                resumed_by_user=gate["resumed_by_user"],
+                detail={"task_id": resolved_task, "job_id": str(reply.get("job_id") or "")},
+            )
+            self._record_task_test(resolved_task, reply)
+            return reply
+        started = time.monotonic()
+        try:
+            self._perf_throttle_sleep(gate["plan"])
+            job = self.jobs.create("test", ["discover", "run", "finalize"], workspace_id=workspace_id, meta=meta)
+            final = self._run_test_job(job.job_id)
+            reply = self._test_reply_from_job(final, plan)
+            self._record_task_test(resolved_task, reply)
+            self._perf_record(
+                workspace_id=workspace_id,
+                kind="test",
+                task="run_tests",
+                outcome=str(reply.get("status") or ""),
+                duration_seconds=time.monotonic() - started,
+                plan=gate["plan"],
+                signals_before=gate["signals_before"],
+                events=gate["events"],
+                resumed_by_user=gate["resumed_by_user"],
+                detail={
+                    "job_id": job.job_id,
+                    "task_id": resolved_task,
+                    "exit_code": reply.get("exit_code"),
+                },
+            )
+            return reply
+        finally:
+            self._perf_end()
 
     def _resolve_test_job(self, workspace_id: str, job_id: str | None = None) -> PocketJob:
         if job_id:
@@ -6498,6 +6913,62 @@ class PocketRuntimeService:
             record["retry_of"] = retry_of
         return record
 
+    def _perf_build_deferred(
+        self,
+        workspace_id: str,
+        task: dict[str, Any],
+        task_name: str,
+        gate: dict[str, Any],
+        *,
+        retry_of: str = "",
+    ) -> dict[str, Any]:
+        result = {
+            "task": str(task.get("task") or task_name),
+            "kind": str(task.get("kind") or ""),
+            "toolchain": str(task.get("toolchain") or ""),
+            "command": [str(a) for a in (task.get("command") or [])],
+            "cwd": str(task.get("cwd") or "."),
+            "timeout_seconds": int(task.get("timeout_seconds") or 0),
+            "exit_code": None,
+            "duration_seconds": 0.0,
+            "timed_out": False,
+            "status": gate["status"],
+            "failure_class": "",
+            "reason": gate["reason"],
+            "missing_tools": [],
+            "diagnostics": [],
+            "diagnostic_count": 0,
+            "log_tail": "",
+            "log_bytes": 0,
+            "log_truncated": False,
+            "steps": [],
+            "retryable": True,
+            "paused": gate["status"] == "paused",
+            "paused_reason": gate["reason"],
+            "recovery_task_id": gate["recovery_task_id"],
+        }
+        record = self._build_aggregate(workspace_id, [result], retry_of=retry_of)
+        record["status"] = gate["status"]
+        record["ok"] = False
+        record["paused_reason"] = gate["reason"]
+        record["recovery_task_id"] = gate["recovery_task_id"]
+        record["perf"] = gate["plan"].as_dict()
+        self._save_build_record(record)
+        self._perf_record(
+            workspace_id=workspace_id,
+            kind="build",
+            task=task_name,
+            outcome=gate["status"],
+            duration_seconds=0.0,
+            plan=gate["plan"],
+            signals_before=gate["signals_before"],
+            pause_reason=gate["reason"],
+            events=gate["events"],
+            resumed_by_user=gate["resumed_by_user"],
+            detail={"run_id": record.get("run_id"), "retry_of": retry_of},
+        )
+        return record
+
     def run_build_task(
         self,
         workspace_id: str,
@@ -6516,19 +6987,43 @@ class PocketRuntimeService:
         task = next((t for t in described["tasks"] if t.get("task") == task_name), None)
         if task is None:
             raise KeyError("unknown_build_task")
-        index_paths = self._build_index_paths(workspace_id)
-        result = build_intel_run(
-            assessment.workspace_path,
-            task,
-            timeout_seconds=timeout_seconds,
-            executor=executor,
-            env=env,
-            index_paths=index_paths,
-        )
-        record = self._build_aggregate(workspace_id, [result])
-        self._save_build_record(record)
-        self._register_build_recovery(record, task_name)
-        return record
+        gate = self._perf_begin(workspace_id, "build", task_name)
+        if not gate["proceed"]:
+            return self._perf_build_deferred(workspace_id, task, task_name, gate)
+        started = time.monotonic()
+        try:
+            self._perf_throttle_sleep(gate["plan"])
+            index_paths = self._build_index_paths(workspace_id)
+            result = build_intel_run(
+                assessment.workspace_path,
+                task,
+                timeout_seconds=timeout_seconds,
+                executor=executor,
+                env=env,
+                index_paths=index_paths,
+            )
+            record = self._build_aggregate(workspace_id, [result])
+            self._save_build_record(record)
+            self._register_build_recovery(record, task_name)
+            self._perf_record(
+                workspace_id=workspace_id,
+                kind="build",
+                task=task_name,
+                outcome=str(record.get("status") or ""),
+                duration_seconds=time.monotonic() - started,
+                plan=gate["plan"],
+                signals_before=gate["signals_before"],
+                events=gate["events"],
+                resumed_by_user=gate["resumed_by_user"],
+                detail={
+                    "run_id": record.get("run_id"),
+                    "exit_code": result.get("exit_code"),
+                    "failure_class": result.get("failure_class"),
+                },
+            )
+            return record
+        finally:
+            self._perf_end()
 
     def _register_build_recovery(
         self, record: dict[str, Any], task_name: str = "", retry_of: str = ""
@@ -6581,40 +7076,69 @@ class PocketRuntimeService:
             raise RuntimeError("no_failed_tasks_to_retry")
         described = self.detect_build(workspace_id, env=env)
         by_name = {str(t.get("task") or ""): t for t in described["tasks"]}
-        index_paths = self._build_index_paths(workspace_id)
-        results: list[dict[str, Any]] = []
-        for name in failed:
-            task = by_name.get(name)
-            if task is None:
-                results.append(
-                    {
-                        "task": name,
-                        "status": "not_run",
-                        "failure_class": "task_not_planned",
-                        "reason": "task_not_planned",
-                        "retryable": False,
-                        "exit_code": None,
-                        "duration_seconds": 0.0,
-                        "timed_out": False,
-                        "diagnostics": [],
-                        "log_tail": "",
-                    }
-                )
-                continue
-            results.append(
-                build_intel_run(
-                    assessment.workspace_path,
-                    task,
-                    timeout_seconds=timeout_seconds,
-                    executor=executor,
-                    env=env,
-                    index_paths=index_paths,
-                )
+        retry_name = "retry:" + str(run_id)
+        gate = self._perf_begin(workspace_id, "build", retry_name)
+        if not gate["proceed"]:
+            pseudo = by_name.get(failed[0]) or {
+                "task": failed[0] if len(failed) == 1 else ",".join(failed),
+                "kind": "build",
+                "command": [],
+                "cwd": ".",
+            }
+            return self._perf_build_deferred(
+                workspace_id, pseudo, retry_name, gate, retry_of=str(run_id)
             )
-        record = self._build_aggregate(workspace_id, results, retry_of=str(run_id))
-        self._save_build_record(record)
-        self._register_build_recovery(record, "", retry_of=str(run_id))
-        return record
+        started = time.monotonic()
+        try:
+            self._perf_throttle_sleep(gate["plan"])
+            index_paths = self._build_index_paths(workspace_id)
+            results: list[dict[str, Any]] = []
+            for name in failed:
+                task = by_name.get(name)
+                if task is None:
+                    results.append(
+                        {
+                            "task": name,
+                            "status": "not_run",
+                            "failure_class": "task_not_planned",
+                            "reason": "task_not_planned",
+                            "retryable": False,
+                            "exit_code": None,
+                            "duration_seconds": 0.0,
+                            "timed_out": False,
+                            "diagnostics": [],
+                            "log_tail": "",
+                        }
+                    )
+                    continue
+                results.append(
+                    build_intel_run(
+                        assessment.workspace_path,
+                        task,
+                        timeout_seconds=timeout_seconds,
+                        executor=executor,
+                        env=env,
+                        index_paths=index_paths,
+                    )
+                )
+            record = self._build_aggregate(workspace_id, results, retry_of=str(run_id))
+            self._save_build_record(record)
+            self._register_build_recovery(record, "", retry_of=str(run_id))
+            self._perf_record(
+                workspace_id=workspace_id,
+                kind="build",
+                task=retry_name,
+                outcome=str(record.get("status") or ""),
+                duration_seconds=time.monotonic() - started,
+                plan=gate["plan"],
+                signals_before=gate["signals_before"],
+                events=gate["events"],
+                resumed_by_user=gate["resumed_by_user"],
+                detail={"run_id": record.get("run_id"), "retry_of": str(run_id)},
+            )
+            return record
+        finally:
+            self._perf_end()
 
     def report_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
         self._require_for_job(workspace_id)
@@ -6805,6 +7329,8 @@ class PocketRuntimeService:
                 a["run_id"],
                 user_confirmed=a["user_confirmed"],
             ),
+            "pocket_perf_status": lambda _a: self.perf_status(),
+            "pocket_reindex": lambda a: self.reindex_workspace(a["workspace_id"]),
             "pocket_task_status": lambda a: self.report_task(
                 a["workspace_id"], a.get("task_id") or ""
             ),

@@ -2,6 +2,7 @@ package dev.jumi.voice.pocketruntime
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -110,12 +111,34 @@ class PocketRuntimeActivity : Activity() {
         } else {
             DeviceThermalProbe.THERMAL_NONE
         }
+        // Real platform memory signals; null per-signal when unavailable.
+        val memory = try {
+            val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (activityManager != null) {
+                val info = ActivityManager.MemoryInfo()
+                activityManager.getMemoryInfo(info)
+                val ratio = if (info.totalMem > 0L) {
+                    info.availMem.toDouble() / info.totalMem.toDouble()
+                } else {
+                    null
+                }
+                info.lowMemory to ratio
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            null
+        }
+        val memoryLow = memory?.first
+        val memoryAvailRatio = memory?.second
         val valid = percent in 0..100 && thermal in 0..6
         return DeviceThermalProbe.PacingInput(
             thermalStatus = thermal.coerceIn(0, 6),
             batteryPercent = if (percent in 0..100) percent else 100,
             charging = charging,
             valid = valid,
+            memoryLow = memoryLow,
+            memoryAvailRatio = memoryAvailRatio,
         )
     }
 
@@ -1275,6 +1298,7 @@ class PocketRuntimeActivity : Activity() {
             executor.execute {
                 val pacingReply = transport.pocketDeviceState(
                     pacingInput.thermalStatus, pacingInput.batteryPercent, pacingInput.charging,
+                    pacingInput.memoryLow, pacingInput.memoryAvailRatio,
                 )
                 val reply = transport.pocketInspect(result)
                 runOnUiThread {

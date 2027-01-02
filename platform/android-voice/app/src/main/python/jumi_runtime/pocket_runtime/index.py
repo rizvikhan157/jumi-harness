@@ -182,7 +182,10 @@ def _entry_points(files: list[str], root: Path) -> list[dict[str, str]]:
     return out
 
 
-def _extract_symbols(rel: str, language: str, text: str) -> list[dict[str, Any]]:
+def _extract_symbols(
+    rel: str, language: str, text: str, *, max_symbols: int | None = None
+) -> list[dict[str, Any]]:
+    cap = max(1, int(max_symbols if max_symbols is not None else MAX_SYMBOLS_PER_FILE))
     if language == "Python":
         try:
             tree = ast.parse(text, filename=rel)
@@ -196,7 +199,7 @@ def _extract_symbols(rel: str, language: str, text: str) -> list[dict[str, Any]]
             )
             return [{"name": node.name, "line": node.lineno,
                      "kind": "class" if isinstance(node, ast.ClassDef) else "function"}
-                    for node in nodes[:MAX_SYMBOLS_PER_FILE]]
+                    for node in nodes[:cap]]
     patterns = _SYMBOL_PATTERNS.get(language)
     if not patterns:
         return []
@@ -213,7 +216,7 @@ def _extract_symbols(rel: str, language: str, text: str) -> list[dict[str, Any]]
                     continue
                 seen.add(key)
                 out.append({"name": name, "line": lineno, "kind": _symbol_kind(line, language)})
-                if len(out) >= MAX_SYMBOLS_PER_FILE:
+                if len(out) >= cap:
                     return out
     return out
 
@@ -256,7 +259,8 @@ def _scan_text(full: Path) -> str:
 
 
 def _extract_references(text: str, known_names: dict[str, str], own_names: set[str],
-                        language: str = "") -> list[dict[str, Any]]:
+                        language: str = "", *, max_refs: int | None = None) -> list[dict[str, Any]]:
+    ref_cap = max(1, int(max_refs if max_refs is not None else MAX_REFS_PER_FILE))
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     def identifiers():
@@ -283,7 +287,7 @@ def _extract_references(text: str, known_names: dict[str, str], own_names: set[s
             continue
         seen.add(key)
         out.append({"name": ident, "line": lineno})
-        if len(out) >= MAX_REFS_PER_FILE:
+        if len(out) >= ref_cap:
             return out
     return out
 
@@ -323,8 +327,19 @@ def _python_import_targets(text: str, rel: str, paths: set[str],
     return targets
 
 
-def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_index(
+    root: Path,
+    *,
+    existing: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     root = Path(root).resolve()
+    lim = limits or {}
+    max_files = max(1, int(lim.get("index_max_files") or MAX_FILES))
+    max_symbols = max(1, int(lim.get("index_max_symbols_per_file") or MAX_SYMBOLS_PER_FILE))
+    max_references = max(1, int(lim.get("index_max_references") or MAX_REFERENCES))
+    budget_profile = str(lim.get("profile") or "normal")
+    caps_reduced = bool(lim.get("caps_reduced", False))
     files: list[str] = []
     truncated = False
     for dirpath, dirnames, filenames in os.walk(root):
@@ -340,7 +355,7 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
             if rel.startswith(".git/"):
                 continue
             files.append(rel)
-            if len(files) >= MAX_FILES:
+            if len(files) >= max_files:
                 truncated = True
                 break
         if truncated:
@@ -378,13 +393,13 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
             facts = None
             if language in _SYMBOL_PATTERNS:
                 text = _scan_text(full)
-                file_symbols = _extract_symbols(rel, language, text)
+                file_symbols = _extract_symbols(rel, language, text, max_symbols=max_symbols)
                 if language in ("Python", "Kotlin"):
                     facts = source_facts(rel, text)
                     if size > MAX_SCAN_BYTES:
                         facts["complete"] = False
                     if language == "Kotlin":
-                        file_symbols = facts["declarations"]
+                        file_symbols = facts["declarations"][:max_symbols]
             entry = {
                 "language": language,
                 "mtime_ns": mtime_ns,
@@ -430,13 +445,16 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
             text = _scan_text(root / rel)
             imports = _python_import_targets(text, rel, path_set, symbols_by_path) if entry["language"] == "Python" else {}
             known = {**definitions, **imports}
-            refs = _extract_references(text, known, own_names, entry["language"])
+            refs = _extract_references(
+                text, known, own_names, entry["language"],
+                max_refs=max(1, min(MAX_REFS_PER_FILE, max_references)),
+            )
             if imports:
                 refs = [{**ref, "defined_in": imports.get(ref["name"], definitions.get(ref["name"], ""))}
                         for ref in refs]
             entry["references"] = refs
         for ref in refs:
-            if len(references) >= MAX_REFERENCES:
+            if len(references) >= max_references:
                 break
             references.append(
                 {
@@ -446,14 +464,26 @@ def build_index(root: Path, *, existing: dict[str, Any] | None = None) -> dict[s
                     "defined_in": ref.get("defined_in", definitions.get(ref["name"], "")),
                 }
             )
-        if len(references) >= MAX_REFERENCES:
+        if len(references) >= max_references:
             break
 
+    symbol_cap_hit = any(len(entry.get("symbols") or []) >= max_symbols for entry in file_map.values())
+    budget_truncated = bool(
+        caps_reduced and (truncated or len(references) >= max_references or symbol_cap_hit)
+    )
     return {
         "version": INDEX_VERSION,
         "root": str(root),
         "file_count": len(file_map),
         "truncated": truncated,
+        "budget_profile": budget_profile,
+        "budget_caps_reduced": caps_reduced,
+        "budget_truncated": budget_truncated,
+        "budget_caps": {
+            "index_max_files": max_files,
+            "index_max_symbols_per_file": max_symbols,
+            "index_max_references": max_references,
+        },
         "languages": dict(sorted(languages.items(), key=lambda kv: (-kv[1], kv[0]))),
         "entry_points": _entry_points(files, root),
         "files": file_map,
@@ -513,18 +543,29 @@ class WorkspaceIndexStore:
             except FileNotFoundError:
                 pass
 
-    def build_and_save(self, workspace_id: str, workspace_path: Path) -> dict[str, Any]:
+    def build_and_save(
+        self, workspace_id: str, workspace_path: Path, *, limits: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         existing = self.load(workspace_id)
-        index = build_index(workspace_path, existing=existing)
+        index = build_index(workspace_path, existing=existing, limits=limits)
         self.save(workspace_id, index)
         return index
 
 
-def search_index(index: dict[str, Any], query: str, *, limit: int = 50) -> dict[str, Any]:
+def search_index(
+    index: dict[str, Any],
+    query: str,
+    *,
+    limit: int = 50,
+    max_limit: int | None = None,
+    budget_profile: str = "normal",
+    caps_reduced: bool = False,
+) -> dict[str, Any]:
     needle = (query or "").strip().lower()
     if not needle:
         raise ValueError("search_query_required")
-    cap = max(1, min(int(limit), 200))
+    requested = int(limit)
+    cap = max(1, min(requested, 200, int(max_limit or 200)))
     paths = [p for p in index.get("paths", []) if needle in p.lower()][:cap]
     files = index.get("files", {})
     symbol_hits: list[dict[str, Any]] = []
@@ -538,12 +579,19 @@ def search_index(index: dict[str, Any], query: str, *, limit: int = 50) -> dict[
         for lang, count in (index.get("languages") or {}).items()
         if needle in lang.lower()
     ]
+    capped = requested > cap
     return {
         "paths": paths,
         "symbols": symbol_hits,
         "languages": language_hits,
         "entry_points": index.get("entry_points", []),
         "files_considered": len(files),
+        "effective_limit": cap,
+        "budget_capped": capped,
+        "budget_profile": budget_profile,
+        "truncated_by_budget": bool(
+            caps_reduced and (capped or len(paths) >= cap or len(symbol_hits) >= cap)
+        ),
     }
 
 
