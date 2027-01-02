@@ -357,13 +357,15 @@ def test_toolchain_missing_stops_before_any_success_claim(tmp_path):
     )
     wid = svc.submit_local_snapshot(src, source_label="android-fixture").workspace_id
 
-    # #3 build intelligence sees the project and names the missing toolchain.
-    described = describe_project(src)
+    # #3 build intelligence sees the project and names the missing toolchain
+    # (deterministic empty env: a host JVM/SDK cannot turn this into a run).
+    described = describe_project(src, env={}, which=lambda *a, **k: None)
     assert described["status"] == "found" and described["build_system"] == "gradle"
     apk = next(t for t in described["tasks"] if t["task"] == "gradle_app_assemble_debug")
-    assert "java" in apk["toolchain_status"]["missing_tools"]
-    assert "gradle" in apk["toolchain_status"]["missing_tools"]
-    build_run = svc.run_build_task(wid, "gradle_app_assemble_debug", user_confirmed=True, env={})
+    assert apk["toolchain_status"]["missing_tools"] == ["java", "gradle", "android_sdk"]
+    build_run = svc.run_build_task(
+        wid, "gradle_app_assemble_debug", user_confirmed=True, env={"PATH": ""}
+    )
     assert build_run["status"] == "not_run" and build_run["ok"] is False
     assert build_run["results"][0]["failure_class"] == "toolchain_missing"
 

@@ -435,18 +435,18 @@ def test_real_run_of_this_repository_build_intelligence_path():
     assert relay_result["duration_seconds"] > 0
     assert relay_result["failure_class"] == ""
     assert "tests" in relay_result["log_tail"]
-    # real run: the Android APK task cannot run here -> honest not_run, never passed
-    apk_result = build_intel.run_task(REPO_ROOT, tasks["gradle_app_assemble_debug"])
+    # Toolchain-missing path on the real repo (deterministic empty PATH so a
+    # host gradle/java can never execute inside the checkout from a unit test).
+    apk_result = build_intel.run_task(REPO_ROOT, tasks["gradle_app_assemble_debug"], env={"PATH": ""})
     assert apk_result["status"] == "not_run"
     assert apk_result["failure_class"] == "toolchain_missing"
-    assert "java" in apk_result["missing_tools"]
+    assert apk_result["missing_tools"] == ["java", "gradle", "android_sdk"]
     assert apk_result["log_tail"] == ""
-    # real run: kotlinc CI task cannot run here -> honest not_run naming kotlinc
-    kotlin_result = build_intel.run_task(REPO_ROOT, kotlin[0])
+    # kotlinc CI task cannot run without its toolchain -> honest not_run naming kotlinc
+    kotlin_result = build_intel.run_task(REPO_ROOT, kotlin[0], env={"PATH": ""})
     assert kotlin_result["status"] == "not_run"
     assert kotlin_result["failure_class"] == "toolchain_missing"
-    assert "kotlinc" in kotlin_result["missing_tools"]
-    assert "java" in kotlin_result["missing_tools"]
+    assert kotlin_result["missing_tools"] == ["kotlinc", "java"]
 
 
 def test_repo_python_task_plans_existing_python_test_suite():
