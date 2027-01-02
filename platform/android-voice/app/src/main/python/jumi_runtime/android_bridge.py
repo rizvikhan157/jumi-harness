@@ -5924,6 +5924,90 @@ def pocket_read_file(workspace_id, relative_path):
         return _hub_fail(type(exc).__name__)
 
 
+def pocket_ide_open(workspace_id, relative_path):
+    try:
+        view = _ensure_hub().pocket.ide_open(str(workspace_id or ""), str(relative_path or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": "read_only" if view.get("read_only") else "editable",
+            "file_content": str(view.get("content") or ""),
+            "file_sha256": str(view.get("sha256") or ""),
+            "files_json": json.dumps(
+                {
+                    "relative_path": str(view.get("relative_path") or ""),
+                    "exists": bool(view.get("exists")),
+                    "size": int(view.get("size") or 0),
+                    "binary": bool(view.get("binary")),
+                    "read_only": bool(view.get("read_only")),
+                    "editable": bool(view.get("editable")),
+                    "cap_reason": str(view.get("cap_reason") or ""),
+                    "truncated": bool(view.get("truncated")),
+                    "line_count": int(view.get("line_count") or 0),
+                }
+            ),
+            "state_text": json.dumps(view),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_ide_save_preview(workspace_id, relative_path, draft, base_sha256):
+    try:
+        result = _ensure_hub().pocket.ide_save_preview(
+            str(workspace_id or ""),
+            str(relative_path or ""),
+            str(draft if draft is not None else ""),
+            str(base_sha256 or ""),
+        )
+        return {
+            "ok": True,
+            "reason": str(result.get("reason") or ""),
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or ""),
+            "patch_id": str(result.get("patch_id") or ""),
+            "file_sha256": str(result.get("disk_sha256") or ""),
+            "new_sha256": str(result.get("new_sha256") or ""),
+            "diff_text": str(result.get("diff") or ""),
+            "hunk_state_json": json.dumps(
+                {
+                    "hunks": result.get("hunks") or [],
+                    "hunk_digest": str(result.get("hunk_digest") or ""),
+                    "hunk_error": str(result.get("hunk_error") or ""),
+                }
+            ),
+            "files_json": json.dumps(
+                [
+                    {
+                        "relative_path": str(result.get("relative_path") or ""),
+                        "base_sha256": str(result.get("base_sha256") or ""),
+                        "disk_sha256": str(result.get("disk_sha256") or ""),
+                    }
+                ]
+            ),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_ide_diagnostics(workspace_id):
+    try:
+        result = _ensure_hub().pocket.ide_diagnostics(str(workspace_id or ""))
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or ""),
+            "file_content": str(result.get("message") or ""),
+            "files_json": json.dumps(result.get("records") or []),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
 def pocket_search_files(workspace_id, query):
     try:
         files = _ensure_hub().pocket.search_files(
@@ -6058,7 +6142,12 @@ def pocket_git_state(workspace_id):
             [f"M {p}" for p in state.get("modified", [])]
             + [f"D {p}" for p in state.get("deleted", [])]
             + [f"? {p}" for p in state.get("untracked", [])]
+            + [f"S {p}" for p in state.get("staged", [])]
+            + [f"U {p}" for p in state.get("conflicted", [])]
         )
+        in_progress = state.get("in_progress") or {}
+        if in_progress.get("in_progress"):
+            lines.append(f"OP {in_progress.get('operation', '')} in progress")
         return {
             "ok": True,
             "reason": "",
@@ -6073,7 +6162,105 @@ def pocket_git_state(workspace_id):
             "last_commit_sha": str(state.get("last_commit_sha") or ""),
             "last_result": str(state.get("last_result_text") or ""),
             "files_json": json.dumps(lines if lines else ["clean"]),
+            "selected_paths_json": json.dumps(state.get("staged") or []),
             "state_text": json.dumps(state),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_stage(workspace_id, selected_paths_json, staged=True):
+    try:
+        paths = _pocket_paths_arg(selected_paths_json, allow_blank_as_none=False)
+        result = _ensure_hub().pocket.git_stage(
+            str(workspace_id or ""), paths, staged=_bool_arg(staged)
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": "staged",
+            "branch": str(result.get("branch") or ""),
+            "head": str(result.get("head") or ""),
+            "files_json": json.dumps(result.get("changed") or []),
+            "selected_paths_json": json.dumps(result.get("staged") or []),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_branch_create(workspace_id, name, user_confirmed):
+    try:
+        result = _ensure_hub().pocket.git_branch_create(
+            str(workspace_id or ""), str(name or "").strip(), user_confirmed=_bool_arg(user_confirmed)
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or "created"),
+            "branch": str(result.get("branch") or ""),
+            "head": str(result.get("head") or ""),
+            "files_json": json.dumps(sorted((result.get("branches") or {}).get("local") or {})),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_branch_switch(workspace_id, name, user_confirmed):
+    try:
+        result = _ensure_hub().pocket.git_branch_switch(
+            str(workspace_id or ""), str(name or "").strip(), user_confirmed=_bool_arg(user_confirmed)
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or "switched"),
+            "branch": str(result.get("branch") or ""),
+            "head": str(result.get("head") or ""),
+            "files_json": json.dumps(sorted((result.get("branches") or {}).get("local") or {})),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_mark_resolved(workspace_id, relative_path, user_confirmed):
+    try:
+        result = _ensure_hub().pocket.git_mark_resolved(
+            str(workspace_id or ""),
+            str(relative_path or ""),
+            user_confirmed=_bool_arg(user_confirmed),
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or "resolved"),
+            "files_json": json.dumps(result.get("conflicted") or []),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_git_abort(workspace_id, user_confirmed):
+    try:
+        result = _ensure_hub().pocket.git_abort(
+            str(workspace_id or ""), user_confirmed=_bool_arg(user_confirmed)
+        )
+        return {
+            "ok": True,
+            "reason": "",
+            "workspace_id": str(workspace_id or ""),
+            "status": str(result.get("status") or "aborted"),
+            "branch": str(result.get("branch") or ""),
+            "head": str(result.get("head") or ""),
+            "files_json": json.dumps(result.get("restored") or []),
+            "state_text": json.dumps(result),
         }
     except Exception as exc:  # noqa: BLE001
         return _hub_fail(_pocket_error_code(exc))
@@ -6081,7 +6268,9 @@ def pocket_git_state(workspace_id):
 
 def pocket_git_commit_preview(workspace_id, selected_paths_json=""):
     try:
-        paths = _pocket_paths_arg(selected_paths_json, allow_blank_as_none=True)
+        # The phone must name every staged file explicitly: a blank payload is
+        # an empty selection, never a silent add-all.
+        paths = _pocket_paths_arg(selected_paths_json, allow_blank_as_none=False)
         preview = _ensure_hub().pocket.git_commit_preview(str(workspace_id or ""), paths)
         return {
             "ok": True,
@@ -6096,6 +6285,7 @@ def pocket_git_commit_preview(workspace_id, selected_paths_json=""):
             "files_json": json.dumps(preview.get("files") or []),
             "selected_paths_json": json.dumps(preview.get("selected_paths") or []),
             "blocked_files_json": json.dumps(preview.get("blocked_files") or []),
+            "stderr_log": str(preview.get("check_output") or ""),
             "state_text": json.dumps(preview),
         }
     except Exception as exc:  # noqa: BLE001
@@ -6133,6 +6323,8 @@ def pocket_git_push_preview(workspace_id, branch=""):
             str(workspace_id or ""), str(branch or "").strip() or None
         )
         lines = [f"{c.get('short', '')} {c.get('subject', '')}" for c in result.get("ahead") or []]
+        if result.get("status") == "blocked" and str(result.get("detail") or "").strip():
+            lines.append(f"blocked: {result.get('reason')} — {result.get('detail')}")
         return {
             "ok": True,
             "reason": str(result.get("reason") or ""),
@@ -6193,6 +6385,55 @@ def pocket_git_push(workspace_id, branch, preview_id, user_confirmed_network):
         except Exception:  # noqa: BLE001 - stage enrichment is best effort
             pass
         return reply
+
+
+def pocket_recovery_scan():
+    try:
+        result = _ensure_hub().pocket.recovery_scan()
+        tasks = result.get("tasks") or []
+        return {
+            "ok": True,
+            "reason": "",
+            "status": "listed" if tasks else "none",
+            "files_json": json.dumps(tasks),
+            "notices_json": json.dumps(result.get("resumable") or []),
+            "file_content": "" if tasks else "No resumable tasks recorded",
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_recovery_resume(task_id, user_confirmed):
+    try:
+        result = _ensure_hub().pocket.recovery_resume(
+            str(task_id or ""), user_confirmed=_bool_arg(user_confirmed)
+        )
+        return {
+            "ok": True,
+            "reason": str(result.get("reason") or ""),
+            "status": str(result.get("status") or ""),
+            "task_id": str(result.get("task_id") or ""),
+            "resume_action": str(result.get("status") or ""),
+            "files_json": json.dumps(result.get("restored") or []),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
+
+
+def pocket_recovery_prune():
+    try:
+        result = _ensure_hub().pocket.recovery_prune()
+        return {
+            "ok": True,
+            "reason": "",
+            "status": "pruned",
+            "files_json": json.dumps(result.get("pruned") or []),
+            "state_text": json.dumps(result),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _hub_fail(_pocket_error_code(exc))
 
 
 def pocket_index(workspace_id, query=""):

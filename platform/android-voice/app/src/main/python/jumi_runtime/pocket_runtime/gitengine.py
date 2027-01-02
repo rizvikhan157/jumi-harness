@@ -938,6 +938,26 @@ def _normalize_mode(raw: str) -> str:
     raise GitError("invalid_tree_mode")
 
 
+_BRANCH_BAD_CHARS = set(" ~^:?*[\\\x00\x7f")
+
+
+def validate_branch_name(name: str) -> str:
+    """git check-ref-format style validation for a local branch name."""
+    text = str(name or "")
+    if not text or len(text) > 100:
+        raise GitError("invalid_branch_name")
+    if text.startswith("-") or text.startswith("/") or text.endswith("/") or text.endswith("."):
+        raise GitError("invalid_branch_name")
+    if text.startswith(".") or ".." in text or "//" in text or "@{" in text or text == "@":
+        raise GitError("invalid_branch_name")
+    if text.endswith(".lock") or "/." in text or any(ch in _BRANCH_BAD_CHARS or ord(ch) < 32 for ch in text):
+        raise GitError("invalid_branch_name")
+    for part in text.split("/"):
+        if not part or part.startswith(".") or part.endswith(".lock"):
+            raise GitError("invalid_branch_name")
+    return text
+
+
 def parse_tree(data: bytes) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
     pos = 0
@@ -1324,7 +1344,7 @@ class GitRepo:
     # -- crash-safe checkpoints -------------------------------------------
 
     def _checkpoint_path(self, name: str) -> Path:
-        if name not in {"commit_tx", "push_tx"}:
+        if name not in {"commit_tx", "push_tx", "stage_selection"}:
             raise GitError("invalid_checkpoint")
         return self.git_dir / f"jumi-{name}.json"
 
@@ -1534,6 +1554,340 @@ class GitRepo:
         self._write_text(self.git_dir / "index", "")
         (self.git_dir / "index").write_bytes(bytes(body))
 
+    # -- index stages, conflicts, branch switching (gap #6) -----------------
+
+    def read_index_entries(self) -> list[dict[str, Any]]:
+        """Parse the git index (DIRC v2/v3) into raw entries including stages."""
+        path = self.git_dir / "index"
+        if not path.is_file():
+            return []
+        data = path.read_bytes()
+        if len(data) < 12 or data[:4] != b"DIRC":
+            raise GitError("index_unreadable")
+        version, count = struct.unpack(">II", data[4:12])
+        if version not in (2, 3):
+            raise GitError("unsupported_index_version", str(version))
+        offset = 12
+        entries: list[dict[str, Any]] = []
+        for _ in range(count):
+            start = offset
+            if offset + 62 > len(data):
+                raise GitError("index_unreadable")
+            fields = struct.unpack(">IIIIIIIIII", data[offset : offset + 40])
+            mode = fields[6]
+            sha = data[offset + 40 : offset + 60].hex()
+            (flags,) = struct.unpack(">H", data[offset + 60 : offset + 62])
+            offset += 62
+            if flags & 0x4000:
+                if version < 3:
+                    raise GitError("index_unreadable")
+                offset += 2
+            name_len = flags & 0x0FFF
+            if name_len == 0x0FFF:
+                end = data.find(b"\x00", offset)
+                if end < 0:
+                    raise GitError("index_unreadable")
+                raw_name = data[offset:end]
+                offset = end + 1
+            else:
+                raw_name = data[offset : offset + name_len]
+                offset += name_len
+            entry_len = offset - start
+            padded = ((entry_len + 8) // 8) * 8
+            offset = start + padded
+            if offset > len(data):
+                raise GitError("index_unreadable")
+            stage = (flags >> 12) & 0x3
+            entries.append(
+                {
+                    "path": raw_name.decode("utf-8", errors="replace"),
+                    "mode": f"{mode:o}" if mode else "100644",
+                    "sha": sha,
+                    "stage": stage,
+                }
+            )
+        return entries
+
+    def _write_index_entries(self, entries: list[dict[str, Any]]) -> None:
+        def sort_key(item: dict[str, Any]) -> tuple[bytes, int]:
+            return item["path"].encode("utf-8"), int(item.get("stage") or 0)
+
+        rows = sorted(entries, key=sort_key)
+        body = bytearray()
+        body += b"DIRC" + struct.pack(">II", 2, len(rows))
+        for item in rows:
+            rel = str(item["path"])
+            mode = str(item.get("mode") or "100644")
+            sha = str(item.get("sha") or "")
+            stage = int(item.get("stage") or 0)
+            if not _SHA_RE.fullmatch(sha):
+                raise GitError("invalid_index_entry", rel)
+            target = self._validate_worktree_path(rel)
+            try:
+                st = target.stat()
+                ctime_s, ctime_ns = int(st.st_ctime), int(st.st_ctime_ns % 1_000_000_000)
+                mtime_s, mtime_ns = int(st.st_mtime), int(st.st_mtime_ns % 1_000_000_000)
+                dev, ino, uid, gid, size = st.st_dev, st.st_ino, st.st_uid, st.st_gid, st.st_size
+            except OSError:
+                ctime_s = ctime_ns = mtime_s = mtime_ns = dev = ino = uid = gid = size = 0
+            git_mode = 0o100755 if mode == "100755" else 0o100644
+            name_bytes = rel.encode("utf-8")
+            flags = min(len(name_bytes), 0xFFF) | ((stage & 0x3) << 12)
+            body += struct.pack(
+                ">IIIIIIIIII",
+                ctime_s & 0xFFFFFFFF,
+                ctime_ns & 0xFFFFFFFF,
+                mtime_s & 0xFFFFFFFF,
+                mtime_ns & 0xFFFFFFFF,
+                dev & 0xFFFFFFFF,
+                ino & 0xFFFFFFFF,
+                git_mode,
+                uid & 0xFFFFFFFF,
+                gid & 0xFFFFFFFF,
+                size & 0xFFFFFFFF,
+            )
+            body += bytes.fromhex(sha)
+            body += struct.pack(">H", flags)
+            body += name_bytes
+            fixed = 62 + len(name_bytes)
+            padded = ((fixed + 8) // 8) * 8
+            body += b"\x00" * (padded - fixed)
+        body += hashlib.sha1(bytes(body)).digest()
+        self._write_text(self.git_dir / "index", "")
+        (self.git_dir / "index").write_bytes(bytes(body))
+
+    def unmerged_paths(self) -> list[str]:
+        try:
+            entries = self.read_index_entries()
+        except GitError:
+            return []
+        return sorted({entry["path"] for entry in entries if int(entry.get("stage") or 0) != 0})
+
+    def in_progress_state(self) -> dict[str, Any]:
+        """Detect an in-progress merge/rebase/cherry-pick/bisect from .git state."""
+        gd = self.git_dir
+        markers: list[str] = []
+        operation = ""
+        if (gd / "MERGE_HEAD").exists():
+            operation = "merge"
+            for name in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"):
+                if (gd / name).exists():
+                    markers.append(name)
+        elif (gd / "REBASE_HEAD").exists() or (gd / "rebase-merge").exists() or (gd / "rebase-apply").exists():
+            operation = "rebase"
+            for name in ("REBASE_HEAD", "rebase-merge", "rebase-apply"):
+                if (gd / name).exists():
+                    markers.append(name)
+        elif (gd / "CHERRY_PICK_HEAD").exists():
+            operation = "cherry-pick"
+            if (gd / "CHERRY_PICK_HEAD").exists():
+                markers.append("CHERRY_PICK_HEAD")
+        elif (gd / "BISECT_LOG").exists():
+            operation = "bisect"
+            markers.append("BISECT_LOG")
+        return {"in_progress": bool(operation), "operation": operation, "markers": markers}
+
+    def mark_resolved(self, rel_path: str) -> dict[str, Any]:
+        """Stage a resolved conflicted path at stage 0 (no auto content choice)."""
+        unmerged = set(self.unmerged_paths())
+        if rel_path not in unmerged:
+            raise GitError("not_conflicted", rel_path)
+        entries = [e for e in self.read_index_entries() if e["path"] != rel_path]
+        target = self._validate_worktree_path(rel_path)
+        if target.is_file():
+            raw = target.read_bytes()
+            entries.append(
+                {
+                    "path": rel_path,
+                    "mode": "100755" if os.access(target, os.X_OK) else "100644",
+                    "sha": _sha_of("blob", raw),
+                    "stage": 0,
+                }
+            )
+        self._write_index_entries(entries)
+        remaining = self.unmerged_paths()
+        return {
+            "path": rel_path,
+            "resolved": True,
+            "staged": target.is_file(),
+            "conflicted_remaining": remaining,
+        }
+
+    def abort_in_progress(self) -> dict[str, Any]:
+        """Restore HEAD content and clear an in-progress merge/rebase state.
+
+        Explicit, user-confirmed only.  Never touches untracked files.
+        """
+        state = self.in_progress_state()
+        if not state["in_progress"]:
+            raise GitError("no_operation_in_progress")
+        head_ref, head_sha = self.head_state()
+        if not head_sha:
+            raise GitError("missing_head")
+        head_files = self.tree_files(head_sha)
+        restored: list[str] = []
+        removed: list[str] = []
+        for rel in sorted(head_files):
+            mode, sha = head_files[rel]
+            if mode not in _BLOB_MODES:
+                continue
+            target = self._validate_worktree_path(rel)
+            data = self.read_blob_text(sha)
+            if target.is_symlink():
+                target.unlink()
+            if target.is_file() and target.read_bytes() == data:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "wb") as fh:
+                fh.write(data)
+            os.chmod(target, 0o755 if mode == "100755" else 0o644)
+            restored.append(rel)
+        for rel in self.unmerged_paths():
+            if rel in head_files:
+                continue
+            target = self._validate_worktree_path(rel)
+            if target.is_file() or target.is_symlink():
+                target.unlink()
+                removed.append(rel)
+        self.write_index(head_files)
+        cleared: list[str] = []
+        for marker in state["markers"]:
+            path = self.git_dir / marker
+            if path.is_dir():
+                shutil.rmtree(path)
+                cleared.append(marker)
+            elif path.exists():
+                path.unlink()
+                cleared.append(marker)
+        return {
+            "operation": state["operation"],
+            "branch": head_ref[len("refs/heads/"):] if head_ref and head_ref.startswith("refs/heads/") else "",
+            "head": head_sha,
+            "restored": restored,
+            "removed": removed,
+            "cleared": cleared,
+        }
+
+    def create_branch(self, name: str) -> dict[str, Any]:
+        """Create a branch at the current HEAD without switching; refuse if it exists."""
+        validate_branch_name(name)
+        _head_ref, head_sha = self.head_state()
+        if not head_sha:
+            raise GitError("missing_head")
+        existing = self.list_refs("refs/heads/")
+        if f"refs/heads/{name}" in existing:
+            raise GitError("branch_exists", name)
+        if f"refs/remotes/origin/{name}" in self.list_refs("refs/remotes/origin/"):
+            raise GitError("branch_exists_remote", name)
+        self.write_ref(f"refs/heads/{name}", head_sha)
+        return {"branch": name, "head": head_sha}
+
+    @staticmethod
+    def checkout_block_reason(status: dict[str, Any]) -> str:
+        changed = list(status.get("modified") or []) + list(status.get("deleted") or [])
+        lines = ["Your local changes to the following files would be overwritten by checkout:"]
+        lines.extend(f"\t{path}" for path in changed)
+        lines.append("Please commit your changes or stash them before you switch branches.")
+        lines.append("Aborting")
+        return "\n".join(lines)
+
+    def switch_branch(self, name: str) -> dict[str, Any]:
+        """Switch to an existing local branch.  Refuses dirty/conflicted states
+        with Git's own wording; never force, reset --hard or clean."""
+        validate_branch_name(name)
+        branches = self.branches()
+        local = branches.get("local") or {}
+        if name not in local:
+            raise GitError("branch_not_found", name)
+        state = self.in_progress_state()
+        if state["in_progress"]:
+            raise GitError("repository_state_unsupported", str(state["operation"]))
+        unmerged = self.unmerged_paths()
+        if unmerged:
+            raise GitError("unmerged_conflicts", ", ".join(unmerged))
+        status = self.status()
+        if not status.get("clean"):
+            raise GitError("checkout_dirty_worktree", self.checkout_block_reason(status))
+        if branches.get("current") == name:
+            return {"branch": name, "head": str(local[name]), "switched": False, "files": 0}
+        old_head = branches.get("head")
+        old_files = self.tree_files(str(old_head)) if old_head else {}
+        target_sha = str(local[name])
+        new_files = self.tree_files(target_sha)
+        for rel in sorted(old_files):
+            if rel in new_files:
+                continue
+            target = self._validate_worktree_path(rel)
+            if target.is_file():
+                target.unlink()
+        written = 0
+        for rel in sorted(new_files):
+            mode, sha = new_files[rel]
+            if mode not in _BLOB_MODES:
+                continue
+            target = self._validate_worktree_path(rel)
+            data = self.read_blob_text(sha)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink():
+                target.unlink()
+            with open(target, "wb") as fh:
+                fh.write(data)
+            os.chmod(target, 0o755 if mode == "100755" else 0o644)
+            written += 1
+        self.set_head_symref(f"refs/heads/{name}")
+        self.write_index(new_files)
+        return {"branch": name, "head": target_sha, "switched": True, "files": written}
+
+    def whitespace_check(self, paths: list[str]) -> dict[str, Any]:
+        """Equivalent of `git diff --check` for the selected paths: exact git
+        output lines for trailing whitespace, space-before-tab and leftover
+        conflict markers in added lines."""
+        snapshot = self.selection_snapshot(paths)
+        errors: list[dict[str, Any]] = []
+        out: list[str] = []
+        for entry in snapshot["files"]:
+            path = str(entry["path"])
+            diff = str(entry.get("diff") or "")
+            new_line = 0
+            for raw in diff.splitlines():
+                if raw.startswith("@@"):
+                    match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", raw)
+                    new_line = int(match.group(1)) if match else 0
+                    continue
+                if raw.startswith("+++") or raw.startswith("---") or raw.startswith("index "):
+                    continue
+                if raw.startswith("\\"):
+                    continue
+                if raw.startswith("+"):
+                    text = raw[1:]
+                    is_marker = (
+                        text.startswith("<<<<<<< ")
+                        or text.startswith(">>>>>>> ")
+                        or text.startswith("||||||| ")
+                        or text == "======="
+                    )
+                    if is_marker:
+                        out.append(f"{path}:{new_line}: leftover conflict marker")
+                        errors.append({"path": path, "line": new_line, "kind": "conflict_marker"})
+                    elif text != text.rstrip(" \t"):
+                        out.append(f"{path}:{new_line}: trailing whitespace.")
+                        out.append(f"+{text}")
+                        errors.append({"path": path, "line": new_line, "kind": "trailing_whitespace"})
+                    elif re.match(r"^ +\t", text):
+                        out.append(f"{path}:{new_line}: space before tab in indent.")
+                        out.append(f"+{text}")
+                        errors.append({"path": path, "line": new_line, "kind": "space_before_tab"})
+                    new_line += 1
+                elif raw.startswith("-"):
+                    continue
+                else:
+                    new_line += 1
+        return {
+            "ok": not errors,
+            "output": ("\n".join(out) + "\n") if out else "",
+            "errors": errors,
+        }
+
     def _scan_worktree(self) -> tuple[dict[str, tuple[str, str]], list[str]]:
         files: dict[str, tuple[str, str]] = {}
         ignore_rules: list[str] = []
@@ -1582,6 +1936,9 @@ class GitRepo:
             raise GitError("missing_head")
         if not head_ref or not head_ref.startswith("refs/heads/"):
             raise GitError("detached_head")
+        unmerged = self.unmerged_paths()
+        if unmerged:
+            raise GitError("unmerged_conflicts", ", ".join(unmerged))
         for marker in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"):
             if (self.git_dir / marker).exists():
                 raise GitError("repository_state_unsupported", marker)

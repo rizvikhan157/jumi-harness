@@ -202,6 +202,24 @@ class PocketRuntimeActivity : Activity() {
         val noticeStateText = findViewById<TextView>(id("pocket_notice_state_text"))
         val noticeToggle = findViewById<CheckBox>(id("pocket_notice_toggle"))
         val noticePermissionBtn = findViewById<Button>(id("pocket_notice_permission_button"))
+        // Gap #5 phone IDE, gap #6 git workflow and gap #7 recovery views.
+        val ideStatusText = findViewById<TextView>(id("pocket_ide_status_text"))
+        val ideLineNumbers = findViewById<TextView>(id("pocket_ide_line_numbers"))
+        val ideLineInput = findViewById<EditText>(id("pocket_ide_line_input"))
+        val ideJumpBtn = findViewById<Button>(id("pocket_ide_jump_button"))
+        val ideBackBtn = findViewById<Button>(id("pocket_ide_back_button"))
+        val ideDiagnosticsBtn = findViewById<Button>(id("pocket_ide_diagnostics_button"))
+        val ideDiagnosticsContainer = findViewById<LinearLayout>(id("pocket_ide_diagnostics_container"))
+        val gitBranchInput = findViewById<EditText>(id("pocket_git_branch_input"))
+        val gitStageBtn = findViewById<Button>(id("pocket_git_stage_button"))
+        val gitBranchCreateBtn = findViewById<Button>(id("pocket_git_branch_create_button"))
+        val gitBranchSwitchBtn = findViewById<Button>(id("pocket_git_branch_switch_button"))
+        val gitConflictText = findViewById<TextView>(id("pocket_git_conflict_text"))
+        val gitConflictContainer = findViewById<LinearLayout>(id("pocket_git_conflict_container"))
+        val gitAbortBtn = findViewById<Button>(id("pocket_git_abort_button"))
+        val recoveryStatusText = findViewById<TextView>(id("pocket_recovery_status_text"))
+        val recoveryScanBtn = findViewById<Button>(id("pocket_recovery_scan_button"))
+        val recoveryContainer = findViewById<LinearLayout>(id("pocket_recovery_container"))
         var pendingEditSha = ""
         var pendingEditPath = ""
         var pendingEditText = ""
@@ -221,6 +239,18 @@ class PocketRuntimeActivity : Activity() {
         var undoEntries: List<PocketHunkReview.UndoEntry> = emptyList()
         // Gap #5 (plan preview) + gap #4 (completion notifications) state.
         var pendingPlanId = ""
+        // Gap #5 IDE state: opened file, disk base sha, back stack and jump target.
+        var ideOpen: PocketIde.OpenFile? = null
+        var ideBaseSha = ""
+        var idePath = ""
+        var ideSyncingEditor = false
+        val ideBackStack = PocketIde.BackStack()
+        // Gap #6 git workflow state and gap #7 recovery state.
+        var gitConflictState = PocketGitWorkflow.ConflictState(emptyList(), "", false)
+        var gitAheadCount = 0
+        var recoveryTasks: List<PocketRecovery.Task> = emptyList()
+        var refreshRecovery: (() -> Unit)? = null
+        var openIdeFile: ((String, String, Int) -> Unit)? = null
         var openedTaskKey = ""
         var syncingNoticeToggle = false
         var testDetailsShown = false
@@ -554,17 +584,91 @@ class PocketRuntimeActivity : Activity() {
             populatingCommitFiles = false
         }
 
+        fun renderGitConflictRows(wid: String) {
+            gitConflictContainer.removeAllViews()
+            val banner = PocketGitWorkflow.conflictBanner(gitConflictState)
+            gitConflictText.text = banner
+            gitAbortBtn.isEnabled = gitConflictState.inProgress
+            for (path in gitConflictState.conflicted) {
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                val label = TextView(this)
+                label.text = path
+                label.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                row.addView(label)
+                val resolveBtn = Button(this)
+                resolveBtn.text = "Mark resolved"
+                resolveBtn.isAllCaps = false
+                resolveBtn.setOnClickListener {
+                    AlertDialog.Builder(this)
+                        .setTitle("Mark resolved?")
+                        .setMessage(PocketGitWorkflow.markResolvedConfirmText(path))
+                        .setPositiveButton("Mark resolved") { _, _ ->
+                            val transport = pocketTransport() ?: return@setPositiveButton
+                            executor.execute {
+                                val reply = transport.pocketGitMarkResolved(wid, path, true)
+                                runOnUiThread {
+                                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                                    diffText.text = if (reply.ok) {
+                                        val remaining = parseStringArray(reply.filesJson)
+                                        "Marked $path resolved. Conflicted remaining: " +
+                                            if (remaining.isEmpty()) "none (abort the in-progress merge to continue)" else remaining.joinToString(", ")
+                                    } else {
+                                        "Mark resolved refused: ${reply.reason.ifBlank { "unknown" }}"
+                                    }
+                                    refreshGitState(wid)
+                                }
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+                row.addView(resolveBtn)
+                gitConflictContainer.addView(row)
+            }
+        }
+
         fun renderGitState(reply: JumiCoreBridge.PocketReply) {
             if (!reply.ok) {
                 gitStateText.text = "Git state unavailable: ${reply.reason.ifBlank { "unknown" }}"
                 return
             }
-            val branch = reply.branch.ifBlank { "(detached)" }
+            // state_text carries the full workflow state: staged, conflicted, in-progress.
+            var staged: List<String> = emptyList()
+            var conflicted: List<String> = emptyList()
+            var modified: List<String> = emptyList()
+            var deleted: List<String> = emptyList()
+            var untracked: List<String> = emptyList()
+            var operation = ""
+            var inProgress = false
+            try {
+                val state = JSONObject(reply.stateText.ifBlank { "{}" })
+                staged = parseStringArray(state.optJSONArray("staged")?.toString() ?: "[]")
+                conflicted = parseStringArray(state.optJSONArray("conflicted")?.toString() ?: "[]")
+                modified = parseStringArray(state.optJSONArray("modified")?.toString() ?: "[]")
+                deleted = parseStringArray(state.optJSONArray("deleted")?.toString() ?: "[]")
+                untracked = parseStringArray(state.optJSONArray("untracked")?.toString() ?: "[]")
+                val inProgressObj = state.optJSONObject("in_progress") ?: JSONObject()
+                inProgress = inProgressObj.optBoolean("in_progress", false)
+                operation = inProgressObj.optString("operation", "")
+            } catch (t: Throwable) {
+                // keep empty lists: an unreadable state never invents conflicts
+            }
+            gitConflictState = PocketGitWorkflow.ConflictState(conflicted, operation, inProgress)
+            val wid = controller.activeInspection?.workspaceId ?: ""
+            renderGitConflictRows(wid)
             val lastCommit = reply.lastCommitSha.take(7).ifBlank { "none" }
             val result = reply.lastResult.ifBlank { "none" }
-            gitStateText.text =
-                "Branch: $branch | Ahead: ${reply.aheadCount} | Behind: ${reply.behindCount}\n" +
-                "Last commit: $lastCommit | Last result: $result\n" +
+            gitStateText.text = PocketGitWorkflow.statusSummary(
+                branch = reply.branch,
+                staged = staged,
+                state = gitConflictState,
+                modified = modified,
+                deleted = deleted,
+                untracked = untracked,
+                ahead = reply.aheadCount,
+                behind = reply.behindCount,
+            ) + "\nLast commit: $lastCommit | Last result: $result\n" +
                 "Remote: ${reply.remote.ifBlank { "none" }} | Head: ${reply.headCommit.take(7)}"
         }
 
@@ -1072,6 +1176,7 @@ class PocketRuntimeActivity : Activity() {
                             pacingState = card.pacingState,
                         )
                         controller.onInspectionLoaded(state)
+                        refreshRecovery?.invoke()
                         reportText.text = buildReportText(state)
                         approveBox.isChecked = false
                         depsBox.isChecked = false
@@ -1134,6 +1239,7 @@ class PocketRuntimeActivity : Activity() {
             if (hook != null) {
                 hook(result) { state ->
                     controller.onInspectionLoaded(state)
+                    refreshRecovery?.invoke()
                     reportText.text = buildReportText(state)
                     approveBox.isChecked = false
                     depsBox.isChecked = false
@@ -1199,6 +1305,7 @@ class PocketRuntimeActivity : Activity() {
                         pacingState = pacingReply.pacingState.ifBlank { reply.pacingState.ifBlank { localPacing } },
                     )
                     controller.onInspectionLoaded(state)
+                    refreshRecovery?.invoke()
                     reportText.text = buildReportText(state)
                     approveBox.isChecked = false
                     depsBox.isChecked = false
@@ -1291,24 +1398,179 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        // Gap #5: IDE open view. Bounded content + explicit read-only cap for
+        // binary/oversize files; the full disk sha becomes the save base.
+        fileEditor.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (ideSyncingEditor) return
+                val text = s?.toString() ?: ""
+                ideLineNumbers.text = PocketIde.lineNumbers(text)
+                val open = ideOpen ?: return
+                ideStatusText.text = PocketIde.openStatusLine(open) + "\n" +
+                    PocketIde.dirtyLabel(open.content, text, open.readOnly)
+            }
+        })
+
+        openIdeFile = { wid, path, line ->
+            val transport = pocketTransport()
+            if (transport == null) {
+                ideStatusText.text = "Pocket Runtime transport unavailable."
+            } else {
+                executor.execute {
+                    val reply = transport.pocketIdeOpen(wid, path)
+                    runOnUiThread {
+                        if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                        if (!reply.ok) {
+                            ideStatusText.text = "Open failed: ${reply.reason.ifBlank { "unknown" }}"
+                        } else {
+                            val meta = try {
+                                JSONObject(reply.filesJson.ifBlank { "{}" })
+                            } catch (t: Throwable) {
+                                JSONObject()
+                            }
+                            val open = PocketIde.OpenFile(
+                                relativePath = meta.optString("relative_path", path),
+                                content = reply.fileContent,
+                                sha256 = reply.fileSha256,
+                                size = meta.optInt("size", 0),
+                                lineCount = meta.optInt("line_count", PocketIde.totalLines(reply.fileContent)),
+                                readOnly = meta.optBoolean("read_only", false),
+                                capReason = meta.optString("cap_reason", ""),
+                                truncated = meta.optBoolean("truncated", false),
+                                binary = meta.optBoolean("binary", false),
+                                exists = meta.optBoolean("exists", true),
+                                editable = meta.optBoolean("editable", false),
+                            )
+                            ideOpen = open
+                            ideBaseSha = open.sha256
+                            idePath = open.relativePath
+                            val shown = if (open.editable) open.content else if (open.binary) "" else open.content
+                            ideSyncingEditor = true
+                            fileEditor.setText(shown)
+                            ideSyncingEditor = false
+                            fileEditor.isEnabled = open.editable
+                            fileEditor.isFocusable = open.editable
+                            pendingEditSha = open.sha256
+                            pendingEditPath = open.relativePath
+                            pendingEditText = shown
+                            val total = PocketIde.totalLines(shown)
+                            val target = PocketIde.clampLine(line, total)
+                            val sel = PocketIde.lineSelection(shown, target)
+                            fileEditor.setSelection(sel.first, sel.second)
+                            fileEditor.requestFocus()
+                            ideLineNumbers.visibility = View.VISIBLE
+                            ideLineNumbers.text = PocketIde.lineNumbers(shown)
+                            diffText.text = PocketIde.capLabel(open.readOnly, open.capReason)
+                            ideStatusText.text = PocketIde.openStatusLine(open) + "\n" +
+                                PocketIde.dirtyLabel(open.content, shown, open.readOnly) +
+                                (if (line > 1) "\n" + PocketIde.jumpStatus(PocketIde.JumpTarget(open.relativePath, target)) else "")
+                        }
+                    }
+                }
+            }
+        }
+
         readFileBtn.setOnClickListener {
             val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
             val path = filePathInput.text.toString()
+            openIdeFile?.invoke(wid, path, 1)
+        }
+
+        ideJumpBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val path = idePath.ifBlank { filePathInput.text.toString() }
+            if (path.isBlank()) {
+                ideStatusText.text = "Open a file before jumping."
+                return@setOnClickListener
+            }
+            val wanted = ideLineInput.text.toString().trim().toIntOrNull() ?: 1
+            val current = ideOpen
+            if (current != null && current.relativePath == path) {
+                ideBackStack.push(PocketIde.JumpTarget(path, PocketIde.lineOfOffset(fileEditor.text.toString(), fileEditor.selectionStart)))
+                val text = fileEditor.text.toString()
+                val target = PocketIde.clampLine(wanted, PocketIde.totalLines(text))
+                val sel = PocketIde.lineSelection(text, target)
+                fileEditor.setSelection(sel.first, sel.second)
+                fileEditor.requestFocus()
+                ideBackBtn.isEnabled = ideBackStack.canPop()
+                ideStatusText.text = PocketIde.openStatusLine(current) + "\n" +
+                    PocketIde.dirtyLabel(current.content, text, current.readOnly) + "\n" +
+                    PocketIde.jumpStatus(PocketIde.JumpTarget(path, target))
+            } else {
+                ideBackStack.push(PocketIde.JumpTarget(path, wanted))
+                openIdeFile?.invoke(wid, path, wanted)
+            }
+        }
+
+        ideBackBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val target = ideBackStack.pop()
+            ideBackBtn.isEnabled = ideBackStack.canPop()
+            if (target == null) {
+                ideStatusText.text = "No previous location."
+            } else {
+                openIdeFile?.invoke(wid, target.relativePath, target.line)
+            }
+        }
+
+        ideDiagnosticsBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
             val transport = pocketTransport() ?: run {
-                diffText.text = "Pocket Runtime transport unavailable."
+                ideDiagnosticsContainer.removeAllViews()
+                val row = TextView(this)
+                row.text = "Pocket Runtime transport unavailable."
+                ideDiagnosticsContainer.addView(row)
                 return@setOnClickListener
             }
             executor.execute {
-                val reply = transport.pocketReadFile(wid, path)
+                val reply = transport.pocketIdeDiagnostics(wid)
                 runOnUiThread {
+                    ideDiagnosticsContainer.removeAllViews()
                     if (!reply.ok) {
-                        diffText.text = "Blocked: ${reply.reason}"
-                    } else {
-                        fileEditor.setText(reply.fileContent)
-                        pendingEditSha = reply.fileSha256
-                        pendingEditPath = path
-                        pendingEditText = reply.fileContent
-                        diffText.text = "Opened $path (${reply.fileSha256.take(12)})."
+                        val row = TextView(this)
+                        row.text = "Diagnostics unavailable: ${reply.reason.ifBlank { "unknown" }}"
+                        ideDiagnosticsContainer.addView(row)
+                        return@runOnUiThread
+                    }
+                    var hasRun = reply.status != "none"
+                    val rows = mutableListOf<PocketIde.DiagnosticRow>()
+                    val arr = parseJsonArray(reply.filesJson)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val path = obj.optString("path", "")
+                        val line = obj.optInt("line", 0)
+                        if (path.isBlank() || line <= 0) continue
+                        if (obj.optString("source", "").isNotBlank()) hasRun = true
+                        rows.add(
+                            PocketIde.DiagnosticRow(
+                                severity = obj.optString("severity", "error"),
+                                message = obj.optString("message", ""),
+                                path = path,
+                                line = line,
+                                column = obj.optInt("column", 0),
+                            )
+                        )
+                    }
+                    val header = TextView(this)
+                    header.text = reply.fileContent.ifBlank { PocketIde.diagnosticsHeader(rows.size, hasRun) }
+                    ideDiagnosticsContainer.addView(header)
+                    if (rows.isEmpty() && reply.fileContent.isBlank()) {
+                        val empty = TextView(this)
+                        empty.text = PocketIde.diagnosticsEmpty(hasRun)
+                        ideDiagnosticsContainer.addView(empty)
+                    }
+                    for (row in rows.take(80)) {
+                        val button = Button(this)
+                        button.isAllCaps = false
+                        button.text = PocketIde.diagnosticRowText(row)
+                        button.setOnClickListener {
+                            ideBackStack.push(PocketIde.JumpTarget(idePath.ifBlank { row.path }, ideLineInput.text.toString().toIntOrNull() ?: 1))
+                            ideBackBtn.isEnabled = ideBackStack.canPop()
+                            openIdeFile?.invoke(wid, row.path, row.line)
+                        }
+                        ideDiagnosticsContainer.addView(button)
                     }
                 }
             }
@@ -1316,24 +1578,63 @@ class PocketRuntimeActivity : Activity() {
 
         previewEditBtn.setOnClickListener {
             val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
-            val path = filePathInput.text.toString()
-            val replacement = fileEditor.text.toString()
+            val open = ideOpen
+            val path = idePath.ifBlank { filePathInput.text.toString() }
+            val draft = fileEditor.text.toString()
+            if (path.isBlank()) {
+                diffText.text = "Open a file first."
+                return@setOnClickListener
+            }
+            val gate = PocketIde.saveGateReason(open, draft, ideBaseSha)
+            if (gate != null) {
+                diffText.text = gate
+                return@setOnClickListener
+            }
             val transport = pocketTransport() ?: run {
                 diffText.text = "Pocket Runtime transport unavailable."
                 return@setOnClickListener
             }
-            diffText.text = "Preparing a read-only diff preview..."
+            diffText.text = "Preparing a diff preview through the patch gate..."
             executor.execute {
-                val reply = transport.pocketPreviewEdit(wid, path, replacement)
+                val reply = transport.pocketIdeSavePreview(wid, path, draft, ideBaseSha)
                 runOnUiThread {
+                    if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
                     if (!reply.ok) {
-                        pendingEditSha = ""
-                        diffText.text = "Blocked: ${reply.reason}"
-                    } else {
-                        pendingEditSha = reply.fileSha256
-                        pendingEditPath = path
-                        pendingEditText = replacement
-                        diffText.text = reply.diffText.ifBlank { "No file changes in this diff." }
+                        diffText.text = "Blocked: ${reply.reason.ifBlank { "unknown" }}"
+                        return@runOnUiThread
+                    }
+                    when (reply.status) {
+                        "conflict" -> {
+                            // Stale base: overwrite refused with zero writes; only reload/discard.
+                            ideBaseSha = ""
+                            pendingEditSha = ""
+                            diffText.text = PocketIde.conflictWarning(path, reply.fileSha256) + "\n" +
+                                PocketIde.staleConflictText(path)
+                            ideStatusText.text = "Save refused — reload or discard only."
+                        }
+                        "refused" -> diffText.text = "Save refused: ${reply.reason.ifBlank { "read-only" }}"
+                        "unchanged" -> diffText.text = "No unsaved changes."
+                        "preview" -> {
+                            // Draft now lives in a #2 patch preview: hunks + exact approval binding apply it.
+                            pendingEditSha = ""
+                            pendingEditPath = path
+                            pendingEditText = draft
+                            pendingPatchId = reply.patchId
+                            try {
+                                val arr = JSONArray()
+                                val entry = JSONObject()
+                                entry.put("relative_path", path)
+                                entry.put("diff", reply.diffText)
+                                arr.put(entry)
+                                loadPatchFiles(arr.toString())
+                            } catch (t: Throwable) {
+                                // change list is display-only; hunk state below is authoritative
+                            }
+                            refreshHunkState(wid, reply.patchId)
+                            diffText.text = (reply.diffText.ifBlank { "No file changes in this diff." }) +
+                                "\n\nPreview only — nothing written yet. Review hunks, tick approval and apply."
+                        }
+                        else -> diffText.text = "Save status: ${reply.status.ifBlank { "unknown" }}"
                     }
                 }
             }
@@ -1910,6 +2211,195 @@ class PocketRuntimeActivity : Activity() {
             }
         }
 
+        // Gap #6: explicit stage selection (never add-all), gated branch create/switch, gated abort.
+        gitStageBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val checked = parseStringArray(if (commitFilesContainer.childCount > 0) collectSelectedCommitPaths() else "[]")
+            val gate = PocketGitWorkflow.stageGateReason(checked)
+            if (gate != null) {
+                diffText.text = gate
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: return@setOnClickListener
+            executor.execute {
+                val reply = transport.pocketGitStage(wid, JSONArray(checked).toString(), true)
+                runOnUiThread {
+                    diffText.text = if (reply.ok) {
+                        "Staged: ${parseStringArray(reply.selectedPathsJson).joinToString(", ").ifBlank { "none" }}"
+                    } else {
+                        "Stage refused: ${reply.reason.ifBlank { "unknown" }}"
+                    }
+                    refreshGitState(wid)
+                }
+            }
+        }
+
+        gitBranchCreateBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val name = gitBranchInput.text.toString().trim()
+            val invalid = PocketGitWorkflow.branchNameError(name)
+            if (invalid != null) {
+                diffText.text = invalid
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setTitle("Create branch?")
+                .setMessage(PocketGitWorkflow.branchCreateConfirmText(name))
+                .setPositiveButton("Create") { _, _ ->
+                    executor.execute {
+                        val reply = transport.pocketGitBranchCreate(wid, name, true)
+                        runOnUiThread {
+                            if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                            diffText.text = if (reply.ok) "Created branch ${reply.branch} at ${reply.headCommit.take(7)}."
+                            else "Branch create refused: ${reply.reason.ifBlank { "unknown" }}"
+                            refreshGitState(wid)
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        gitBranchSwitchBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            val name = gitBranchInput.text.toString().trim()
+            val invalid = PocketGitWorkflow.branchNameError(name)
+            if (invalid != null) {
+                diffText.text = invalid
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setTitle("Switch branch?")
+                .setMessage(PocketGitWorkflow.branchSwitchConfirmText(name))
+                .setPositiveButton("Switch") { _, _ ->
+                    executor.execute {
+                        val reply = transport.pocketGitBranchSwitch(wid, name, true)
+                        runOnUiThread {
+                            if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                            diffText.text = if (reply.ok) {
+                                "Now on ${reply.branch} (${reply.headCommit.take(7)})."
+                            } else if (reply.reason == "checkout_dirty_worktree") {
+                                "Switch refused — uncommitted changes:\n" + stateField(reply.stateText, "detail")
+                            } else {
+                                "Switch refused: ${reply.reason.ifBlank { "unknown" }}"
+                            }
+                            refreshGitState(wid)
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        gitAbortBtn.setOnClickListener {
+            val wid = controller.activeInspection?.workspaceId ?: return@setOnClickListener
+            if (!gitConflictState.inProgress) {
+                diffText.text = "No merge/rebase is in progress."
+                return@setOnClickListener
+            }
+            val transport = pocketTransport() ?: return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setTitle("Abort in-progress operation?")
+                .setMessage(PocketGitWorkflow.abortConfirmText(gitConflictState))
+                .setPositiveButton("Abort") { _, _ ->
+                    executor.execute {
+                        val reply = transport.pocketGitAbort(wid, true)
+                        runOnUiThread {
+                            if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                            diffText.text = if (reply.ok) {
+                                "Aborted. Restored: ${parseStringArray(reply.filesJson).joinToString(", ").ifBlank { "none" }}"
+                            } else {
+                                "Abort refused: ${reply.reason.ifBlank { "unknown" }}"
+                            }
+                            refreshGitState(wid)
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        // Gap #7: recovery scan lists tasks; resume only after explicit confirmation.
+        fun renderRecoveryTasks() {
+            recoveryContainer.removeAllViews()
+            recoveryStatusText.text = PocketRecovery.scanHeader(recoveryTasks)
+            for (task in recoveryTasks) {
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.VERTICAL
+                val label = TextView(this)
+                label.text = PocketRecovery.rowText(task)
+                row.addView(label)
+                if (task.resumable) {
+                    val resumeBtn = Button(this)
+                    resumeBtn.text = "Resume"
+                    resumeBtn.isAllCaps = false
+                    resumeBtn.setOnClickListener {
+                        val transport = pocketTransport() ?: return@setOnClickListener
+                        AlertDialog.Builder(this)
+                            .setTitle(PocketRecovery.resumeConfirmTitle(task))
+                            .setMessage(PocketRecovery.resumeConfirmText(task))
+                            .setPositiveButton("Resume") { _, _ ->
+                                executor.execute {
+                                    val reply = transport.pocketRecoveryResume(task.taskId, true)
+                                    runOnUiThread {
+                                        val status = if (reply.ok) reply.status else "refused"
+                                        val reason = if (reply.ok) reply.reason else reply.reason.ifBlank { "unknown" }
+                                        recoveryStatusText.text = PocketRecovery.resumeResultText(status, reason)
+                                        refreshRecovery?.invoke()
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    row.addView(resumeBtn)
+                }
+                recoveryContainer.addView(row)
+            }
+        }
+
+        refreshRecovery = {
+            val transport = pocketTransport()
+            if (transport == null) {
+                recoveryStatusText.text = "Pocket Runtime transport unavailable."
+            } else {
+                executor.execute {
+                    val reply = transport.pocketRecoveryScan()
+                    runOnUiThread {
+                        if (!reply.ok) {
+                            recoveryStatusText.text = "Recovery scan unavailable: ${reply.reason.ifBlank { "unknown" }}"
+                            return@runOnUiThread
+                        }
+                        val tasks = mutableListOf<PocketRecovery.Task>()
+                        val arr = parseJsonArray(reply.filesJson)
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            tasks.add(
+                                PocketRecovery.Task(
+                                    taskId = obj.optString("task_id", ""),
+                                    kind = obj.optString("kind", ""),
+                                    workspaceId = obj.optString("workspace_id", ""),
+                                    phase = obj.optString("phase", ""),
+                                    status = obj.optString("status", ""),
+                                    resumable = obj.optBoolean("resumable", false),
+                                    unavailable = obj.optBoolean("unavailable", false),
+                                    reason = obj.optString("reason", ""),
+                                    lastError = obj.optString("last_error", ""),
+                                    opCount = obj.optInt("op_count", 0),
+                                )
+                            )
+                        }
+                        recoveryTasks = tasks
+                        renderRecoveryTasks()
+                    }
+                }
+            }
+        }
+
+        recoveryScanBtn.setOnClickListener { refreshRecovery?.invoke() }
+
         rulesRefreshBtn.setOnClickListener {
             val wid = controller.activeInspection?.workspaceId
             if (wid == null) {
@@ -1947,7 +2437,49 @@ class PocketRuntimeActivity : Activity() {
                 diffText.text = "Pocket Runtime transport unavailable."
                 return@setOnClickListener
             }
-            val selectedJson = if (commitFilesContainer.childCount > 0) collectSelectedCommitPaths() else ""
+            if (commitFilesContainer.childCount == 0) {
+                // First tap lists changed files so the user ticks an explicit selection;
+                // a blank payload is never an implicit add-all.
+                diffText.text = "Loading changed files — tick the files to commit first."
+                executor.execute {
+                    val stateReply = transport.pocketGitState(wid)
+                    runOnUiThread {
+                        if (controller.activeInspection?.workspaceId != wid) return@runOnUiThread
+                        if (!stateReply.ok) {
+                            diffText.text = "Git state unavailable: ${stateReply.reason.ifBlank { "unknown" }}"
+                            return@runOnUiThread
+                        }
+                        val state = try {
+                            JSONObject(stateReply.stateText.ifBlank { "{}" })
+                        } catch (t: Throwable) {
+                            JSONObject()
+                        }
+                        val stagedSet = parseStringArray(state.optJSONArray("staged")?.toString() ?: "[]").toSet()
+                        val changed = mutableListOf<Pair<String, String>>()
+                        for (path in parseStringArray(state.optJSONArray("modified")?.toString() ?: "[]")) changed.add(path to "modified")
+                        for (path in parseStringArray(state.optJSONArray("deleted")?.toString() ?: "[]")) changed.add(path to "deleted")
+                        for (path in parseStringArray(state.optJSONArray("untracked")?.toString() ?: "[]")) changed.add(path to "added")
+                        val arr = JSONArray()
+                        for ((path, change) in changed) {
+                            val obj = JSONObject()
+                            obj.put("path", path)
+                            obj.put("change", change)
+                            obj.put("selected", stagedSet.contains(path))
+                            obj.put("blocked", false)
+                            arr.put(obj)
+                        }
+                        populateCommitFiles(arr.toString())
+                        diffText.text = if (changed.isEmpty()) {
+                            "Nothing to commit."
+                        } else {
+                            "Tick the exact files to commit (staged files are preselected), then tap Review commit again. " +
+                                "There is no add-all."
+                        }
+                    }
+                }
+                return@setOnClickListener
+            }
+            val selectedJson = collectSelectedCommitPaths()
             pendingCommitPreviewId = ""
             diffText.text = "Building commit preview (selected diff + secret guard)..."
             executor.execute {
@@ -1974,8 +2506,13 @@ class PocketRuntimeActivity : Activity() {
                                 "\n\nSelected: ${reply.selectedPathsJson}\n" +
                                 "Uncheck any file to exclude it, edit the message, tick the commit approval box, then Approve & commit."
                         } else {
+                            val checkText = if (reply.reason == "diff_check_failed" && reply.stderrLog.isNotBlank()) {
+                                "git diff --check output:\n${reply.stderrLog}\n"
+                            } else {
+                                ""
+                            }
                             diffText.text = "Commit blocked: ${reply.reason.ifBlank { "unknown" }}\n" +
-                                "Blocked files: ${reply.blockedFilesJson}\n" +
+                                "Blocked files: ${reply.blockedFilesJson}\n" + checkText +
                                 "Uncheck blocked files and tap Review commit again. Secrets are never displayed.\n\n" +
                                 reply.diffText
                         }
@@ -2002,6 +2539,13 @@ class PocketRuntimeActivity : Activity() {
             val message = commitMessageInput.text.toString().trim()
             if (message.isEmpty()) {
                 diffText.text = "Write a commit message first."
+                return@setOnClickListener
+            }
+            val commitGate = PocketGitWorkflow.commitGateReason(
+                pendingCommitPreviewId.isNotBlank(), commitApprovalBox.isChecked, message, "", gitConflictState,
+            )
+            if (commitGate != null) {
+                diffText.text = commitGate
                 return@setOnClickListener
             }
             val selectedJson = if (commitFilesContainer.childCount > 0) {
@@ -2071,6 +2615,7 @@ class PocketRuntimeActivity : Activity() {
                         if (reply.status == "ready") {
                             pendingPushPreviewId = reply.previewId
                             pendingPushBranch = reply.branch
+                            gitAheadCount = reply.aheadCount
                             pushNetworkBox.isChecked = false
                             diffText.text = header +
                                 (if (lines.isEmpty()) "No commits ahead." else lines.joinToString("\n")) +
@@ -2098,6 +2643,13 @@ class PocketRuntimeActivity : Activity() {
             }
             if (!pushNetworkBox.isChecked) {
                 diffText.text = "Tick the push approval + network permission box for this push only."
+                return@setOnClickListener
+            }
+            val flowGate = PocketGitWorkflow.pushGateReason(
+                gitConflictState, "ready", gitAheadCount.coerceAtLeast(1), pendingPushBranch, true, pendingPushPreviewId,
+            )
+            if (flowGate != null) {
+                diffText.text = flowGate
                 return@setOnClickListener
             }
             val transport = pocketTransport()

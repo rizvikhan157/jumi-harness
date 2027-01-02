@@ -216,6 +216,47 @@ jobs:
             -include-runtime -d /tmp/pocket_completion_seat.jar 2>&1 | tee /tmp/pocket_completion.log
           java -jar /tmp/pocket_completion_seat.jar 2>&1 | tee -a /tmp/pocket_completion.log
 
+      # Pocket phone IDE seat (gap #5, 2027-01-02): pure-JVM checks of the open
+      # view cap labels, dirty indicator, line numbers, jump maths, save gate,
+      # stale conflict wording, diagnostics wording and back stack, plus source
+      # contracts pinning the Python service/bridge route through the #2 patch
+      # gate and the Activity/layout wiring. No device claim.
+      - name: Pocket phone IDE seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketIde.kt \
+            app/src/test/java/dev/jumi/voice/PocketPhoneIdeSeatTest.kt \
+            -include-runtime -d /tmp/pocket_phone_ide_seat.jar 2>&1 | tee /tmp/pocket_phone_ide.log
+          java -jar /tmp/pocket_phone_ide_seat.jar 2>&1 | tee -a /tmp/pocket_phone_ide.log
+
+      # Pocket git workflow seat (gap #6, 2027-01-02): pure-JVM checks of branch
+      # validation, dirty-switch refusal wording, conflict banner, commit/stage/
+      # push gates and confirmation text, plus source contracts pinning the
+      # pure-Python engine, permission-gated service, bridge wires and Activity
+      # controls. No device claim.
+      - name: Pocket git workflow seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketGitWorkflow.kt \
+            app/src/test/java/dev/jumi/voice/PocketGitWorkflowSeatTest.kt \
+            -include-runtime -d /tmp/pocket_git_workflow_seat.jar 2>&1 | tee /tmp/pocket_git_workflow.log
+          java -jar /tmp/pocket_git_workflow_seat.jar 2>&1 | tee -a /tmp/pocket_git_workflow.log
+
+      # Pocket long-task recovery seat (gap #7, 2027-01-02): pure-JVM checks of
+      # phase labels, scan rows, honest unavailable wording and explicit resume
+      # gates, plus source contracts pinning the durable checksummed store,
+      # service gates, bridge wires and Activity controls. No device claim.
+      - name: Pocket recovery seat
+        run: |
+          set -euo pipefail
+          kotlinc \
+            app/src/main/java/dev/jumi/voice/pocketruntime/PocketRecovery.kt \
+            app/src/test/java/dev/jumi/voice/PocketRecoverySeatTest.kt \
+            -include-runtime -d /tmp/pocket_recovery_seat.jar 2>&1 | tee /tmp/pocket_recovery.log
+          java -jar /tmp/pocket_recovery_seat.jar 2>&1 | tee -a /tmp/pocket_recovery.log
+
       # Coworker | Codes shell mode bar seat (30 Dec 2026): pure-JVM checks
       # of the mode model (Coworker default first launch, remembered choice,
       # switching preserves both modes' task state with no loss / duplication

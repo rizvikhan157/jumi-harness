@@ -748,7 +748,10 @@ class TestBridgeCommitPush(GitFlowBase):
             self.assertIn("last_result", state["state_text"])
 
             self.apply("README.md", "# Demo repo\nbridge push\n")
-            preview = bridge.pocket_git_commit_preview(self.wid, "")
+            blank = bridge.pocket_git_commit_preview(self.wid, "")
+            self.assertFalse(blank["ok"])
+            self.assertEqual(blank["reason"], "invalid_selection")
+            preview = bridge.pocket_git_commit_preview(self.wid, json.dumps(["README.md"]))
             self.assertTrue(preview["ok"], preview)
             self.assertEqual(preview["status"], "ready")
             self.assertIn("+bridge push", preview["diff_text"])

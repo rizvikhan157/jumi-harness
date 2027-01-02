@@ -44,6 +44,14 @@ _JOB_ID = ArgSpec("string", required=False, min_len=8, max_len=32, pattern=_HEX_
 TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
     "pocket_list_files": {"workspace_id": _ID},
     "pocket_read_file": {"workspace_id": _ID, "relative_path": _REL_PATH},
+    "pocket_ide_open": {"workspace_id": _ID, "relative_path": _REL_PATH},
+    "pocket_ide_save_preview": {
+        "workspace_id": _ID,
+        "relative_path": _REL_PATH,
+        "draft": ArgSpec("string", min_len=0, max_len=512 * 1024),
+        "base_sha256": ArgSpec("string", min_len=64, max_len=64, pattern=r"^[0-9a-f]{64}$"),
+    },
+    "pocket_ide_diagnostics": {"workspace_id": _ID},
     "pocket_search_files": {"workspace_id": _ID, "query": _QUERY},
     "pocket_git_log": {
         "workspace_id": _ID,
@@ -51,6 +59,30 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
     },
     "pocket_git_branches": {"workspace_id": _ID},
     "pocket_git_status": {"workspace_id": _ID},
+    "pocket_git_stage": {
+        "workspace_id": _ID,
+        "selected_paths_json": ArgSpec("string", min_len=2, max_len=20000),
+        "staged": ArgSpec("boolean", required=False),
+    },
+    "pocket_git_branch_create": {
+        "workspace_id": _ID,
+        "name": ArgSpec("string", min_len=1, max_len=100, pattern=r"^[A-Za-z0-9._/-]+$"),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_git_branch_switch": {
+        "workspace_id": _ID,
+        "name": ArgSpec("string", min_len=1, max_len=100, pattern=r"^[A-Za-z0-9._/-]+$"),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_git_mark_resolved": {
+        "workspace_id": _ID,
+        "relative_path": _REL_PATH,
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_git_abort": {
+        "workspace_id": _ID,
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
     "pocket_git_diff": {
         "workspace_id": _ID,
         "rev_a": _REV,
@@ -116,6 +148,12 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
     },
     "pocket_test_control": {"workspace_id": _ID, "action": _ACTION, "job_id": _JOB_ID},
     "pocket_task_status": {"workspace_id": _ID, "task_id": _TASK_ID},
+    "pocket_recovery_scan": {},
+    "pocket_recovery_resume": {
+        "task_id": ArgSpec("string", min_len=8, max_len=64, pattern=r"^[0-9A-Za-z_-]+$"),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_recovery_prune": {},
     "pocket_detect_build": {"workspace_id": _ID},
     "pocket_run_build": {
         "workspace_id": _ID,

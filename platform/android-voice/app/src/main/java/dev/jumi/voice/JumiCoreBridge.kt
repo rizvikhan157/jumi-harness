@@ -1362,6 +1362,47 @@ class JumiCoreBridge(private val context: Context) {
             PocketReply(ok = false, reason = "unavailable")
         fun pocketMarkNotification(notificationId: String, via: String): PocketReply =
             PocketReply(ok = false, reason = "unavailable")
+        // Phone IDE (gap #5): bounded open view, stale-safe save preview through
+        // the #2 patch gate, and existing diagnostic records.
+        fun pocketIdeOpen(workspaceId: String, relativePath: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketIdeSavePreview(
+            workspaceId: String,
+            relativePath: String,
+            draft: String,
+            baseSha256: String,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketIdeDiagnostics(workspaceId: String): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        // Git workflow (gap #6): explicit stage selection, branch create/switch,
+        // per-file mark-resolved and gated abort of an in-progress merge/rebase.
+        fun pocketGitStage(
+            workspaceId: String,
+            selectedPathsJson: String,
+            staged: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitBranchCreate(
+            workspaceId: String,
+            name: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitBranchSwitch(
+            workspaceId: String,
+            name: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitMarkResolved(
+            workspaceId: String,
+            relativePath: String,
+            userConfirmed: Boolean,
+        ): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketGitAbort(workspaceId: String, userConfirmed: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        // Long-task recovery (gap #7): startup scan, explicit gated resume, prune.
+        fun pocketRecoveryScan(): PocketReply = PocketReply(ok = false, reason = "unavailable")
+        fun pocketRecoveryResume(taskId: String, userConfirmed: Boolean): PocketReply =
+            PocketReply(ok = false, reason = "unavailable")
+        fun pocketRecoveryPrune(): PocketReply = PocketReply(ok = false, reason = "unavailable")
     }
 
     data class CopilotWireReply(

@@ -584,6 +584,140 @@
             android:layout_height="wrap_content"
             android:enabled="true"
             android:text="Allow notifications" />
+
+        <!-- Phone IDE (gap #5): bounded open view, line jump/back, diagnostics. -->
+        <TextView
+            android:id="@+id/pocket_ide_status_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:fontFamily="monospace"
+            android:text="IDE: no file open." />
+
+        <TextView
+            android:id="@+id/pocket_ide_line_numbers"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text=""
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/pocket_ide_line_input"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Line"
+                android:inputType="number"
+                android:importantForAutofill="no" />
+
+            <Button
+                android:id="@+id/pocket_ide_jump_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Jump to line" />
+
+            <Button
+                android:id="@+id/pocket_ide_back_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:enabled="false"
+                android:text="Back" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/pocket_ide_diagnostics_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Show diagnostics" />
+
+        <LinearLayout
+            android:id="@+id/pocket_ide_diagnostics_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <!-- Git workflow (gap #6): explicit stage, branch create/switch, conflicts. -->
+        <EditText
+            android:id="@+id/pocket_git_branch_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Branch name (e.g. feature/login)"
+            android:importantForAutofill="no" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pocket_git_stage_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Stage ticked" />
+
+            <Button
+                android:id="@+id/pocket_git_branch_create_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Create branch" />
+
+            <Button
+                android:id="@+id/pocket_git_branch_switch_button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Switch branch" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/pocket_git_conflict_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="" />
+
+        <LinearLayout
+            android:id="@+id/pocket_git_conflict_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <Button
+            android:id="@+id/pocket_git_abort_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:enabled="false"
+            android:text="Abort in-progress merge/rebase" />
+
+        <!-- Long-task recovery (gap #7): explicit resume only. -->
+        <TextView
+            android:id="@+id/pocket_recovery_status_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:fontFamily="monospace"
+            android:text="Recovery: scanning on startup..." />
+
+        <Button
+            android:id="@+id/pocket_recovery_scan_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Scan for resumable tasks" />
+
+        <LinearLayout
+            android:id="@+id/pocket_recovery_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
     </LinearLayout>
     </ScrollView>
 </LinearLayout>

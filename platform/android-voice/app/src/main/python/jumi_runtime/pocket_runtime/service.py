@@ -80,6 +80,8 @@ from .gitengine import (
     plan_clone,
 )
 from .gitguard import analyze_candidate
+from . import ide as ide_view
+from .recovery import RecoveryCrash, RecoveryStore, RecoveryUnavailable
 from .hunks import (
     Hunk,
     HunkApplyError,
@@ -309,6 +311,8 @@ class PocketRuntimeService:
         self.plans = PlanStore(self.root / "_state" / "plans")
         self.notifications = NotificationStore(self.root / "_state" / "notifications")
         self.undo = UndoStore(self.root / "_state" / "undo")
+        self.recovery = RecoveryStore(self.root / "_state" / "recovery")
+        self._recovery_fault_hook: Callable[[str], None] | None = None
         self._test_state_root = self.root / "_state" / "testruns"
         self._build_state_root = self.root / "_state" / "builds"
         self._git_lock = threading.RLock()
@@ -1134,6 +1138,14 @@ class PocketRuntimeService:
             recovery = self._recover_commit_pending(repo, workspace_id)
             status = repo.status()
             branches = repo.branches()
+            conflicted = repo.unmerged_paths()
+            in_progress = repo.in_progress_state()
+            changed_all = (
+                set(status.get("modified") or [])
+                | set(status.get("deleted") or [])
+                | set(status.get("untracked") or [])
+            )
+            staged = sorted(p for p in self._staged_selection(repo) if p in changed_all)
             current = str(branches.get("current") or "")
             head = str(branches.get("head") or "")
             commits = repo.log(limit=1) if head else []
@@ -1187,6 +1199,9 @@ class PocketRuntimeService:
                 "modified": list(status.get("modified") or []),
                 "deleted": list(status.get("deleted") or []),
                 "untracked": list(status.get("untracked") or []),
+                "staged": staged,
+                "conflicted": conflicted,
+                "in_progress": in_progress,
                 "remote": remote,
                 "upstream_sha": upstream,
                 "ahead": ahead,
@@ -1269,8 +1284,15 @@ class PocketRuntimeService:
                     branch=current,
                     head=head,
                 )
+            selection_source = "explicit"
             if paths is None:
-                selected = sorted(changed)
+                staged_sel = sorted(p for p in self._staged_selection(repo) if p in changed)
+                if staged_sel:
+                    selected = staged_sel
+                    selection_source = "staged"
+                else:
+                    selected = sorted(changed)
+                    selection_source = "all_changed"
             else:
                 if not isinstance(paths, list) or len(paths) > 500:
                     raise GitError("invalid_selection")
@@ -1364,6 +1386,34 @@ class PocketRuntimeService:
                     message_suggestion=suggestion,
                     detail=", ".join(names),
                 )
+            check = repo.whitespace_check(selected)
+            if not check["ok"]:
+                self._git_audit(
+                    "commit_previewed",
+                    workspace_id,
+                    status="blocked",
+                    reason="diff_check_failed",
+                    branch=current,
+                    head=head,
+                )
+                blocked = self._blocked_commit_preview(
+                    workspace_id,
+                    "diff_check_failed",
+                    files=files_public,
+                    selected=selected,
+                    branch=current,
+                    head=head,
+                    diff="".join(
+                        str(entry.get("diff") or "")
+                        for entry in selected_entries
+                        if not findings[entry["path"]]
+                    ),
+                    message_suggestion=suggestion,
+                    detail=check["output"],
+                )
+                blocked["check_output"] = check["output"]
+                blocked["selection_source"] = selection_source
+                return blocked
             selected_diff = "".join(str(entry.get("diff") or "") for entry in selected_entries)
             diff_sha256 = hashlib.sha256(selected_diff.encode("utf-8")).hexdigest()
             preview_id = self._commit_preview_id(workspace_id, current, head, selected_entries, diff_sha256)
@@ -1404,6 +1454,8 @@ class PocketRuntimeService:
                 "diff": selected_diff,
                 "diff_sha256": diff_sha256,
                 "message_suggestion": suggestion,
+                "check_output": "",
+                "selection_source": selection_source,
             }
 
     def git_commit(
@@ -1495,6 +1547,18 @@ class PocketRuntimeService:
                         reason="secret_guard_blocked",
                     )
                     raise GitError("secret_guard_blocked", names)
+            check = repo.whitespace_check(paths)
+            if not check["ok"]:
+                self._commit_previews.pop(str(preview_id), None)
+                self._record_git_failure(
+                    workspace_id,
+                    "commit",
+                    "diff_check_failed",
+                    stage="diff_check",
+                    branch=preview["branch"],
+                    commit_sha=preview["head"],
+                )
+                raise GitError("diff_check_failed", check["output"])
             try:
                 outcome = repo.commit_selected(
                     paths,
@@ -1555,6 +1619,207 @@ class PocketRuntimeService:
                 "head_short": commit_sha[:7],
                 "last_result_text": self._result_text(result),
             }
+
+    # -- git workflow: explicit stage, branch, conflict state (gap #6) -------
+
+    @staticmethod
+    def _staged_selection(repo: GitRepo) -> list[str]:
+        try:
+            checkpoint = repo.read_checkpoint("stage_selection") or {}
+        except GitError:
+            return []
+        raw = checkpoint.get("paths") if isinstance(checkpoint, dict) else []
+        if not isinstance(raw, list):
+            return []
+        return [str(p) for p in raw if isinstance(p, str) and p]
+
+    def git_stage(self, workspace_id: str, paths: list[str], *, staged: bool = True) -> dict[str, Any]:
+        """Explicit per-file stage selection (never an implicit add-all)."""
+        with self._git_lock:
+            self._require(workspace_id)
+            repo = self._repo(workspace_id)
+            if not isinstance(paths, list) or len(paths) > 500:
+                raise GitError("invalid_selection")
+            status = repo.status()
+            changed = (
+                set(status.get("modified") or [])
+                | set(status.get("deleted") or [])
+                | set(status.get("untracked") or [])
+            )
+            selection = set(self._staged_selection(repo))
+            for raw in paths:
+                if not isinstance(raw, str) or not raw:
+                    raise GitError("invalid_selection")
+                repo._validate_worktree_path(raw)
+                if staged:
+                    if raw not in changed:
+                        raise GitError("file_not_changed", raw)
+                    selection.add(raw)
+                else:
+                    if raw not in selection:
+                        raise GitError("not_staged", raw)
+                    selection.discard(raw)
+            kept = sorted(p for p in selection if p in changed)
+            repo.write_checkpoint("stage_selection", {"paths": kept, "ts": int(time.time())})
+            self._git_audit("stage_selection_changed", workspace_id, staged_count=len(kept))
+            branches = repo.branches()
+            return {
+                "workspace_id": workspace_id,
+                "staged": kept,
+                "changed": sorted(changed),
+                "branch": str(branches.get("current") or ""),
+                "head": str(branches.get("head") or ""),
+            }
+
+    def git_branch_create(
+        self, workspace_id: str, name: str, *, user_confirmed: bool = False
+    ) -> dict[str, Any]:
+        if not user_confirmed:
+            self._record_git_failure(
+                workspace_id, "branch_create", "explicit_branch_confirmation_required", stage="permission"
+            )
+            raise PermissionError("explicit_branch_confirmation_required")
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            if recovery.get("state") not in ("none", "completed"):
+                raise GitError("commit_state_ambiguous")
+            branch = self._validate_branch_name(name)
+            try:
+                outcome = repo.create_branch(branch)
+            except GitError as exc:
+                self._record_git_failure(workspace_id, "branch_create", exc.code, stage="branch")
+                raise
+            self._git_audit("branch_created", workspace_id, branch=outcome["branch"], head=outcome["head"])
+            return {
+                "workspace_id": workspace_id,
+                "status": "created",
+                "reason": "",
+                "branch": outcome["branch"],
+                "head": outcome["head"],
+                "branches": repo.branches(),
+            }
+
+    def git_branch_switch(
+        self, workspace_id: str, name: str, *, user_confirmed: bool = False
+    ) -> dict[str, Any]:
+        if not user_confirmed:
+            self._record_git_failure(
+                workspace_id, "branch_switch", "explicit_branch_confirmation_required", stage="permission"
+            )
+            raise PermissionError("explicit_branch_confirmation_required")
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            recovery = self._recover_commit_pending(repo, workspace_id)
+            if recovery.get("state") not in ("none", "completed"):
+                raise GitError("commit_state_ambiguous")
+            branch = self._validate_branch_name(name)
+            try:
+                outcome = repo.switch_branch(branch)
+            except GitError as exc:
+                self._record_git_failure(
+                    workspace_id, "branch_switch", exc.code, stage="branch", branch=branch
+                )
+                raise
+            try:
+                repo.clear_checkpoint("stage_selection")
+            except GitError:
+                pass
+            assessment = self._require(workspace_id)
+            self._reindex_workspace(workspace_id, assessment.workspace_path)
+            self._git_audit(
+                "branch_switched", workspace_id, branch=outcome["branch"], head=outcome["head"]
+            )
+            return {
+                "workspace_id": workspace_id,
+                "status": "switched" if outcome["switched"] else "already_on",
+                "reason": "",
+                "branch": outcome["branch"],
+                "head": outcome["head"],
+                "files": int(outcome["files"]),
+                "branches": repo.branches(),
+            }
+
+    def git_mark_resolved(
+        self, workspace_id: str, relative_path: str, *, user_confirmed: bool = False
+    ) -> dict[str, Any]:
+        if not user_confirmed:
+            raise PermissionError("explicit_mark_resolved_required")
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            self._file_path(workspace_id, relative_path)
+            try:
+                outcome = repo.mark_resolved(relative_path)
+            except GitError:
+                raise
+            self._git_audit(
+                "conflict_mark_resolved",
+                workspace_id,
+                path=relative_path,
+                remaining=len(outcome["conflicted_remaining"]),
+            )
+            return {
+                "workspace_id": workspace_id,
+                "status": "resolved",
+                "reason": "",
+                "path": relative_path,
+                "staged": bool(outcome["staged"]),
+                "conflicted": outcome["conflicted_remaining"],
+                "in_progress": repo.in_progress_state(),
+            }
+
+    def git_abort(self, workspace_id: str, *, user_confirmed: bool = False) -> dict[str, Any]:
+        if not user_confirmed:
+            self._record_git_failure(
+                workspace_id, "abort", "explicit_abort_confirmation_required", stage="permission"
+            )
+            raise PermissionError("explicit_abort_confirmation_required")
+        with self._git_lock:
+            repo = self._repo(workspace_id)
+            try:
+                outcome = repo.abort_in_progress()
+            except GitError as exc:
+                self._record_git_failure(workspace_id, "abort", exc.code, stage="abort")
+                raise
+            try:
+                repo.clear_checkpoint("stage_selection")
+            except GitError:
+                pass
+            assessment = self._require(workspace_id)
+            self._reindex_workspace(workspace_id, assessment.workspace_path)
+            self._git_audit(
+                "operation_aborted",
+                workspace_id,
+                operation=outcome["operation"],
+                restored=len(outcome["restored"]),
+                removed=len(outcome["removed"]),
+            )
+            return {
+                "workspace_id": workspace_id,
+                "status": "aborted",
+                "reason": "",
+                **outcome,
+            }
+
+    @staticmethod
+    def _blocked_push_state(workspace_id: str, branch: str, reason: str, detail: str = "") -> dict[str, Any]:
+        return {
+            "workspace_id": workspace_id,
+            "branch": str(branch or ""),
+            "status": "blocked",
+            "reason": reason,
+            "detail": detail,
+            "preview_id": "",
+            "remote": "",
+            "remote_sha": "",
+            "local_head": "",
+            "head_short": "",
+            "ahead": [],
+            "ahead_count": 0,
+            "behind_count": 0,
+            "fast_forward": True,
+            "diverged": False,
+        }
 
     def _compute_push_state(self, repo: GitRepo, workspace_id: str, branch: str | None) -> dict[str, Any]:
         branches = repo.branches()
@@ -1657,6 +1922,19 @@ class PocketRuntimeService:
                     "fast_forward": True,
                     "diverged": False,
                 }
+            unmerged = repo.unmerged_paths()
+            if unmerged:
+                return self._blocked_push_state(
+                    workspace_id, str(branch or ""), "unmerged_conflicts", ", ".join(unmerged)
+                )
+            in_progress = repo.in_progress_state()
+            if in_progress.get("in_progress"):
+                return self._blocked_push_state(
+                    workspace_id,
+                    str(branch or ""),
+                    "repository_state_unsupported",
+                    str(in_progress.get("operation") or ""),
+                )
             state = self._compute_push_state(repo, workspace_id, branch)
             public = self._public_push_state(state)
             if state["status"] == "ready":
@@ -2022,6 +2300,28 @@ class PocketRuntimeService:
                     remote=remote_redacted,
                 )
                 raise GitError("commit_state_ambiguous")
+            unmerged = repo.unmerged_paths()
+            if unmerged:
+                self._record_git_failure(
+                    workspace_id,
+                    "push",
+                    "unmerged_conflicts",
+                    stage="conflict",
+                    branch=target,
+                    commit_sha=local_sha,
+                )
+                raise GitError("unmerged_conflicts", ", ".join(unmerged))
+            in_progress = repo.in_progress_state()
+            if in_progress.get("in_progress"):
+                self._record_git_failure(
+                    workspace_id,
+                    "push",
+                    "repository_state_unsupported",
+                    stage="conflict",
+                    branch=target,
+                    commit_sha=local_sha,
+                )
+                raise GitError("repository_state_unsupported", str(in_progress.get("operation") or ""))
             if not url:
                 self._record_git_failure(
                     workspace_id,
@@ -2438,6 +2738,39 @@ class PocketRuntimeService:
         )
         if context is not None:
             context["undo_id"] = str(undo_entry["undo_id"])
+        # Durable recovery journal (gap #7): secret-free metadata + op hashes;
+        # pre-images stay in the undo store referenced by undo_id.
+        recovery_task = str(undo_entry["undo_id"])
+        recovery_ops = [
+            {
+                "op_id": hashlib.sha256(
+                    f"{recovery_task}:{item['relative_path']}".encode("utf-8")
+                ).hexdigest()[:16],
+                "relative_path": item["relative_path"],
+                "operation": item["operation"],
+                "old_sha256": hashlib.sha256(item["backup"]).hexdigest() if item["backup"] is not None else "",
+                "new_sha256": hashlib.sha256(item["payload"]).hexdigest() if item["operation"] != "delete" else "",
+            }
+            for item in staged
+        ]
+        self.recovery.write_task(
+            kind="edit_apply",
+            task_id=recovery_task,
+            workspace_id=workspace_id,
+            phase="pre_apply",
+            detail={
+                "source": str(undo_context.get("source") or "edit"),
+                "task_label": str(undo_context.get("task_label") or ""),
+                "patch_id": str(undo_context.get("patch_id") or ""),
+                "task_id": str(undo_context.get("task_id") or ""),
+                "file_count": len(staged),
+            },
+            ops=recovery_ops,
+            undo_id=recovery_task,
+        )
+        if context is not None:
+            context["recovery_task_id"] = recovery_task
+        self._recovery_fault("pre_apply")
         # Directories this set will create (parents first). A rollback removes
         # exactly these when they are empty again, so a failed atomic apply
         # leaves no orphan files and no orphan folders behind.
@@ -2464,7 +2797,9 @@ class PocketRuntimeService:
                     out.write(item["payload"])
                     out.flush()
                     os.fsync(out.fileno())
-            for item in staged:
+            self.recovery.update(recovery_task, phase="mid_apply")
+            self._recovery_fault("mid_apply")
+            for index, item in enumerate(staged):
                 if item["backup"] is not None:
                     if not item["path"].is_file() or item["path"].read_bytes() != item["backup"]:
                         raise RuntimeError("edit_conflict_file_changed_since_preview")
@@ -2484,7 +2819,12 @@ class PocketRuntimeService:
                     os.replace(item["tmp"], item["path"])
                 item["tmp"] = ""
                 item["replaced"] = True
+                self._recovery_fault(f"mid_apply_replaced:{index}")
         except BaseException as exc:
+            if isinstance(exc, RecoveryCrash):
+                # Simulated abrupt app kill: no in-process cleanup; the durable
+                # journal decides the next step on a fresh instance.
+                raise
             self._drop_staged(staged)
             rolled_back = self._rollback_edits(staged)
             for directory in reversed(created_dirs):
@@ -2496,10 +2836,25 @@ class PocketRuntimeService:
                 self.undo.mark(workspace_id, str(undo_entry["undo_id"]), "aborted")
             except (OSError, ValueError, KeyError):
                 pass
+            try:
+                if rolled_back:
+                    self.recovery.finish(
+                        recovery_task,
+                        "cancelled",
+                        detail={"rolled_back": True, "reason": str(exc)[:120]},
+                    )
+                else:
+                    self.recovery.update(
+                        recovery_task, error=f"rollback_failed:{str(exc)[:80]}", detail={"rolled_back": False}
+                    )
+            except Exception:  # noqa: BLE001 - journal best effort on failure path
+                pass
             if not rolled_back:
                 raise RuntimeError("atomic_apply_rollback_failed") from exc
             raise RuntimeError("atomic_apply_failed_rolled_back") from exc
         self.undo.mark(workspace_id, str(undo_entry["undo_id"]), "applied", extra={"applied_ts": now_ts()})
+        self.recovery.update(recovery_task, phase="post_apply")
+        self._recovery_fault("post_apply")
         # Re-run scans after an approved edit so the displayed risk report cannot go stale.
         from .classifier import classify_repository
         from .security_report import scan_repository_security
@@ -2515,6 +2870,421 @@ class PocketRuntimeService:
         self._reindex_workspace(workspace_id, updated.workspace_path)
         return ["" if item["operation"] == "delete" else hashlib.sha256(item["payload"]).hexdigest()
                 for item in staged]
+
+    # -- long-task recovery (gap #7) ---------------------------------------
+
+    def _recovery_fault(self, stage: str) -> None:
+        hook = self._recovery_fault_hook
+        if hook is not None:
+            hook(stage)
+
+    def recovery_scan(self) -> dict[str, Any]:
+        """List resumable tasks (phase + last error).  Never resumes anything:
+        execution only happens after explicit confirmation via recovery_resume."""
+        tasks = self.recovery.scan()
+        return {
+            "tasks": tasks,
+            "resumable": [task for task in tasks if task.get("resumable")],
+            "auto_resumed": 0,
+        }
+
+    def _recovery_path(self, workspace_id: str, relative_path: str) -> Path:
+        """Workspace-confined path that also works on a fresh service instance."""
+        assessment = self._require_for_job(workspace_id)
+        if not relative_path or "\\" in relative_path or "\x00" in relative_path:
+            raise ValueError("invalid_relative_path")
+        parts = relative_path.split("/")
+        if any(p in ("", ".", "..") for p in parts) or parts[0] in {".git", ".tmp"}:
+            raise ValueError("invalid_relative_path")
+        root = assessment.workspace_path.resolve()
+        current = root
+        for part in parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError("symlink_path_rejected")
+        resolved = current.resolve(strict=False)
+        if not resolved.is_relative_to(root):
+            raise ValueError("workspace_path_escape")
+        return resolved
+
+    def _recovery_current_sha(self, workspace_id: str, relative_path: str) -> str:
+        try:
+            path = self._recovery_path(workspace_id, relative_path)
+        except (KeyError, ValueError):
+            return ""
+        if not path.is_file():
+            return ""
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return ""
+
+    def _recovery_ops_state(self, record: dict[str, Any]) -> dict[str, Any]:
+        workspace_id = str(record.get("workspace_id") or "")
+        matched_old: list[dict[str, Any]] = []
+        matched_new: list[dict[str, Any]] = []
+        mismatched: list[dict[str, Any]] = []
+        for op in record.get("ops") or []:
+            if not isinstance(op, dict):
+                continue
+            rel = str(op.get("relative_path") or "")
+            current = self._recovery_current_sha(workspace_id, rel)
+            old = str(op.get("old_sha256") or "")
+            new = str(op.get("new_sha256") or "")
+            operation = str(op.get("operation") or "write")
+            if current == new and (new or operation == "delete"):
+                matched_new.append(op)
+            elif current == old and (old or operation != "delete"):
+                matched_old.append(op)
+            else:
+                mismatched.append({"relative_path": rel, "current_sha256": current})
+        return {"old": matched_old, "new": matched_new, "mismatched": mismatched}
+
+    def _recovery_rollback(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Complete an interrupted apply: restore every pre-image from the undo
+        store, verifying each hash first so the result is all-or-nothing."""
+        workspace_id = str(record.get("workspace_id") or "")
+        undo_id = str(record.get("undo_id") or "")
+        if not undo_id:
+            return {"ok": False, "reason": "journal_missing_undo"}
+        try:
+            entry = self.undo.load_entry(workspace_id, undo_id)
+        except (KeyError, ValueError):
+            return {"ok": False, "reason": "preimage_unavailable"}
+        files_by_path = {
+            str(f.get("relative_path") or ""): f
+            for f in (entry.get("files") or [])
+            if isinstance(f, dict)
+        }
+        state = self._recovery_ops_state(record)
+        plan: list[tuple[str, bool, str]] = []
+        for op in state["new"]:
+            rel = str(op.get("relative_path") or "")
+            snap = files_by_path.get(rel)
+            if snap is None:
+                return {"ok": False, "reason": "preimage_missing", "path": rel}
+            existed = bool(snap.get("existed_before"))
+            pre_text = str(snap.get("preimage_text") or "")
+            pre_sha = hashlib.sha256(pre_text.encode("utf-8")).hexdigest() if existed else ""
+            if pre_sha != str(op.get("old_sha256") or ""):
+                return {"ok": False, "reason": "preimage_checksum_mismatch", "path": rel}
+            plan.append((rel, existed, pre_text))
+        assessment = self._require_for_job(workspace_id)
+        restored: list[str] = []
+        removed: list[str] = []
+        for rel, existed, pre_text in plan:
+            path = self._recovery_path(workspace_id, rel)
+            if existed:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix=".jumi-recover-", dir=str(path.parent))
+                try:
+                    with os.fdopen(fd, "wb") as out:
+                        out.write(pre_text.encode("utf-8"))
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.replace(tmp_name, path)
+                finally:
+                    if os.path.exists(tmp_name):
+                        os.unlink(tmp_name)
+                restored.append(rel)
+            else:
+                if path.is_file():
+                    path.unlink()
+                    removed.append(rel)
+        try:
+            self.undo.mark(workspace_id, undo_id, "aborted")
+        except (OSError, ValueError, KeyError):
+            pass
+        self._reindex_workspace(workspace_id, assessment.workspace_path)
+        return {
+            "ok": True,
+            "restored": restored,
+            "removed": removed,
+            "already_old": [str(op.get("relative_path") or "") for op in state["old"]],
+        }
+
+    def recovery_resume(self, task_id: str, *, user_confirmed: bool = False) -> dict[str, Any]:
+        """Explicit, gated resume by phase.  Corrupt state fails closed for
+        that task only; finished or concurrently-resumed tasks refuse."""
+        if not user_confirmed:
+            raise PermissionError("explicit_resume_confirmation_required")
+        tid = str(task_id or "")
+        try:
+            record = self.recovery.load(tid)
+        except RecoveryUnavailable as exc:
+            return {
+                "task_id": tid,
+                "status": "unavailable",
+                "reason": "recovery_unavailable",
+                "detail": exc.reason,
+                "resumed": False,
+            }
+        except ValueError:
+            return {
+                "task_id": tid,
+                "status": "unavailable",
+                "reason": "recovery_unavailable",
+                "detail": "invalid_task_id",
+                "resumed": False,
+            }
+        base = {
+            "task_id": str(record["task_id"]),
+            "kind": str(record.get("kind") or ""),
+            "workspace_id": str(record.get("workspace_id") or ""),
+            "phase": str(record.get("phase") or ""),
+        }
+        if record.get("status") != "active":
+            return {**base, "status": "refused", "reason": "task_already_finished", "resumed": False}
+        if not self.recovery.acquire_lock(base["task_id"]):
+            return {**base, "status": "refused", "reason": "resume_in_progress", "resumed": False}
+        try:
+            return self._recovery_resume_locked(record, base)
+        finally:
+            self.recovery.release_lock(base["task_id"])
+
+    def _recovery_resume_locked(
+        self, record: dict[str, Any], base: dict[str, Any]
+    ) -> dict[str, Any]:
+        phase = str(record.get("phase") or "")
+        task_id = str(record["task_id"])
+        if phase == "pre_apply":
+            state = self._recovery_ops_state(record)
+            if state["mismatched"]:
+                return {
+                    **base,
+                    "status": "needs_reapproval",
+                    "reason": "stale_approval",
+                    "resumed": False,
+                    "mismatched": state["mismatched"],
+                    "applied": False,
+                }
+            self.recovery.update(task_id, bump_resume=True)
+            detail = dict(record.get("detail") or {})
+            return {
+                **base,
+                "status": "returned_to_preview",
+                "reason": "",
+                "resumed": True,
+                "reapproval_required": True,
+                "patch_id": str(detail.get("patch_id") or ""),
+                "undo_id": str(record.get("undo_id") or ""),
+                "applied": False,
+            }
+        if phase == "mid_apply":
+            outcome = self._recovery_rollback(record)
+            if not outcome["ok"]:
+                self.recovery.update(task_id, error=f"rollback:{outcome.get('reason')}")
+                return {
+                    **base,
+                    "status": "rollback_unavailable",
+                    "reason": str(outcome.get("reason") or "rollback_unavailable"),
+                    "resumed": False,
+                }
+            self.recovery.finish(task_id, "cancelled", detail={"rolled_back": True})
+            return {
+                **base,
+                "phase": "rolled_back",
+                "status": "rolled_back",
+                "reason": "",
+                "resumed": True,
+                "restored": outcome["restored"],
+                "removed": outcome["removed"],
+                "already_old": outcome["already_old"],
+                "undo_id": str(record.get("undo_id") or ""),
+            }
+        if phase in ("post_apply", "pre_test"):
+            state = self._recovery_ops_state(record)
+            if state["mismatched"] or state["old"]:
+                return {
+                    **base,
+                    "status": "needs_reapproval",
+                    "reason": "drifted_after_apply",
+                    "resumed": False,
+                    "mismatched": state["mismatched"],
+                    "pending": [str(op.get("relative_path") or "") for op in state["old"]],
+                }
+            self.recovery.update(task_id, phase="pre_test", bump_resume=True)
+            return {
+                **base,
+                "phase": "pre_test",
+                "status": "continue_to_test",
+                "reason": "",
+                "resumed": True,
+                "reapplied": 0,
+                "skipped_operations": len(state["new"]),
+                "operation_count": len(record.get("ops") or []),
+                "bytes_unchanged": True,
+            }
+        return {**base, "status": "refused", "reason": "unknown_phase", "resumed": False}
+
+    def recovery_prune(self) -> dict[str, Any]:
+        return self.recovery.prune()
+
+    # -- phone IDE (gap #5) -------------------------------------------------
+
+    def ide_open(self, workspace_id: str, relative_path: str) -> dict[str, Any]:
+        """Open a repo file for the editor: full sha, bounded text, explicit
+        read-only cap for binary/oversize files (never a silent truncation)."""
+        _assessment, path = self._file_path(workspace_id, relative_path)
+        return ide_view.read_open_view(path, relative_path)
+
+    def ide_save_preview(
+        self, workspace_id: str, relative_path: str, draft: str, base_sha256: str
+    ) -> dict[str, Any]:
+        """Editor save goes ONLY through #2: refuse a stale base with zero
+        writes, otherwise build a #2 patch preview (per-file/per-chunk diffs)
+        that later needs the exact #2 approval binding to apply."""
+        if type(draft) is not str or type(base_sha256) is not str:
+            raise ValueError("invalid_editor_draft")
+        if len(draft.encode("utf-8")) > ide_view.EDITOR_MAX_BYTES:
+            raise ValueError("editor_draft_too_large")
+        _assessment, path = self._file_path(workspace_id, relative_path)
+        view = ide_view.read_open_view(path, relative_path)
+        gate = ide_view.save_gate(
+            read_only=bool(view["read_only"]),
+            cap_reason=str(view["cap_reason"]),
+            base_sha256=base_sha256,
+            disk_sha256=str(view["sha256"]),
+            exists=bool(view["exists"]),
+        )
+        if gate:
+            return {
+                "status": "conflict" if gate == "editor_stale_disk_changed" else "refused",
+                "reason": gate,
+                "relative_path": relative_path,
+                "base_sha256": base_sha256,
+                "disk_sha256": str(view["sha256"]),
+                "zero_writes": True,
+                "patch_id": "",
+            }
+        if draft == view["content"]:
+            return {
+                "status": "unchanged",
+                "reason": "editor_unchanged",
+                "relative_path": relative_path,
+                "base_sha256": base_sha256,
+                "disk_sha256": str(view["sha256"]),
+                "zero_writes": True,
+                "patch_id": "",
+            }
+        try:
+            proposal = self.propose_file_operations(
+                workspace_id, [{"operation": "edit", "relative_path": relative_path, "replacement": draft}]
+            )
+        except RuntimeError as exc:
+            if "edit_conflict" in str(exc):
+                return {
+                    "status": "conflict",
+                    "reason": "editor_stale_disk_changed",
+                    "relative_path": relative_path,
+                    "base_sha256": base_sha256,
+                    "disk_sha256": str(ide_view.read_open_view(path, relative_path)["sha256"]),
+                    "zero_writes": True,
+                    "patch_id": "",
+                }
+            raise
+        files = list(proposal.get("files") or [])
+        entry = files[0] if files else {}
+        return {
+            "status": "preview",
+            "reason": "",
+            "relative_path": relative_path,
+            "base_sha256": base_sha256,
+            "disk_sha256": str(view["sha256"]),
+            "new_sha256": str(entry.get("new_sha256") or ""),
+            "patch_id": str(proposal.get("patch_id") or ""),
+            "diff": str(entry.get("diff") or ""),
+            "hunks": list(entry.get("hunks") or []),
+            "hunk_digest": str(entry.get("hunk_digest") or ""),
+            "hunk_error": str(entry.get("hunk_error") or ""),
+            "diff_sha256": str(proposal.get("diff_sha256") or ""),
+            "zero_writes": True,
+        }
+
+    def ide_diagnostics(self, workspace_id: str, *, limit: int = 100) -> dict[str, Any]:
+        """List existing compiler/test diagnostic records only.  When no run was
+        recorded the honest text is 'No diagnostics recorded' -- never a fake
+        zero-errors state."""
+        assessment = self._require(workspace_id)
+        rows: list[dict[str, Any]] = []
+        sources: list[str] = []
+        has_run = False
+        workspace_path = assessment.workspace_path
+
+        def relativise(rows_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            root = workspace_path.resolve()
+            for row in rows_in:
+                item = dict(row)
+                raw_path = str(item.get("path") or "")
+                candidate = Path(raw_path)
+                if candidate.is_absolute():
+                    try:
+                        item["path"] = candidate.resolve().relative_to(root).as_posix()
+                    except (OSError, ValueError):
+                        pass
+                out.append(item)
+            return out
+
+        build_root = self._build_state_root
+        if build_root.is_dir():
+            records: list[tuple[float, dict[str, Any]]] = []
+            for path in build_root.glob("*.json"):
+                try:
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(record, dict) and record.get("workspace_id") == workspace_id:
+                    records.append((float(record.get("created_ts") or 0.0), record))
+            # Only the latest build run for this workspace is the current state.
+            if records:
+                _ts, record = max(records, key=lambda item: item[0])
+                has_run = True
+                source_rows: list[dict[str, Any]] = []
+                for result in record.get("results") or []:
+                    if not isinstance(result, dict):
+                        continue
+                    for raw in result.get("diagnostics") or []:
+                        if isinstance(raw, dict):
+                            source_rows.append(raw)
+                if source_rows:
+                    sources.append(f"build:{record.get('run_id', '')}")
+                    rows.extend(relativise(source_rows))
+        workspace_tasks = [
+            task for task in self.tasks.all_items() if task.get("workspace_id") == workspace_id
+        ]
+        workspace_tasks.sort(key=lambda task: float(task.get("updated_ts") or task.get("created_ts") or 0.0))
+        for task in workspace_tasks:
+            last_test = task.get("last_test") or {}
+            if not isinstance(last_test, dict) or not last_test:
+                continue
+            has_run = True
+            logs = f"{last_test.get('stdout_log') or ''}\n{last_test.get('stderr_log') or ''}"
+            from .diagnostics import extract_diagnostics
+
+            found = relativise(extract_diagnostics(logs, limit=limit))
+            if found:
+                sources.append(f"task:{task.get('task_id', '')}")
+                rows.extend(found)
+        normalised = ide_view.diagnostic_rows(rows, source="compiler", limit=limit)
+        if not has_run:
+            return {
+                "workspace_id": workspace_id,
+                "status": "none",
+                "has_run": False,
+                "records": [],
+                "sources": [],
+                "message": ide_view.NO_DIAGNOSTICS_TEXT,
+            }
+        message = "Last recorded run had no diagnostics" if not normalised else ""
+        return {
+            "workspace_id": workspace_id,
+            "status": "listed" if normalised else "empty",
+            "has_run": True,
+            "records": normalised,
+            "sources": sources,
+            "message": message,
+        }
 
     # -- egress ------------------------------------------------------------
 
@@ -5019,6 +5789,30 @@ class PocketRuntimeService:
             }
         )
         task["last_test"] = last
+        try:
+            recovery_task = str(task.get("task_id") or "")
+            if recovery_task:
+                if str(reply.get("status") or "") == "passed":
+                    self.recovery.finish(
+                        recovery_task,
+                        "completed",
+                        detail={"test_status": "passed", "round": int(task.get("current_round") or 0)},
+                    )
+                else:
+                    self.recovery.write_task(
+                        kind="coworker_loop",
+                        task_id=recovery_task,
+                        workspace_id=str(task.get("workspace_id") or ""),
+                        phase="pre_test",
+                        detail={
+                            "task_id": recovery_task,
+                            "round": int(task.get("current_round") or 0),
+                            "test_status": str(reply.get("status") or ""),
+                        },
+                        error=str(reply.get("reason") or ""),
+                    )
+        except (RecoveryUnavailable, ValueError, KeyError):
+            pass
         if reply.get("job_id"):
             ids = task.setdefault("test_job_ids", [])
             if reply["job_id"] not in ids:
@@ -5733,7 +6527,39 @@ class PocketRuntimeService:
         )
         record = self._build_aggregate(workspace_id, [result])
         self._save_build_record(record)
+        self._register_build_recovery(record, task_name)
         return record
+
+    def _register_build_recovery(
+        self, record: dict[str, Any], task_name: str = "", retry_of: str = ""
+    ) -> None:
+        """Persist failed build runs as resumable retry tasks (gap #7)."""
+        run_id = str(record.get("run_id") or "")
+        try:
+            if record.get("status") == "passed":
+                if retry_of:
+                    try:
+                        self.recovery.finish(
+                            retry_of, "completed", detail={"retry_run_id": run_id, "retried_passed": True}
+                        )
+                    except (RecoveryUnavailable, ValueError):
+                        pass
+                return
+            self.recovery.write_task(
+                kind="build_retry",
+                task_id=run_id,
+                workspace_id=str(record.get("workspace_id") or ""),
+                phase="pre_test",
+                detail={
+                    "task": task_name or ",".join(str(t) for t in (record.get("tasks") or [])),
+                    "failed_tasks": [str(t) for t in (record.get("failed_tasks") or [])],
+                    "run_id": run_id,
+                    "retry_of": str(retry_of or ""),
+                    "status": str(record.get("status") or ""),
+                },
+            )
+        except Exception:  # noqa: BLE001 - journal is best effort for build records
+            pass
 
     def retry_failed_build(
         self,
@@ -5787,6 +6613,7 @@ class PocketRuntimeService:
             )
         record = self._build_aggregate(workspace_id, results, retry_of=str(run_id))
         self._save_build_record(record)
+        self._register_build_recovery(record, "", retry_of=str(run_id))
         return record
 
     def report_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
@@ -5874,6 +6701,11 @@ class PocketRuntimeService:
             "pocket_read_file": lambda a: dict(
                 zip(("content", "sha256"), self.read_file(a["workspace_id"], a["relative_path"]))
             ),
+            "pocket_ide_open": lambda a: self.ide_open(a["workspace_id"], a["relative_path"]),
+            "pocket_ide_save_preview": lambda a: self.ide_save_preview(
+                a["workspace_id"], a["relative_path"], a["draft"], a["base_sha256"]
+            ),
+            "pocket_ide_diagnostics": lambda a: self.ide_diagnostics(a["workspace_id"]),
             "pocket_search_files": lambda a: {
                 "files": self.search_files(a["workspace_id"], a["query"])
             },
@@ -5882,6 +6714,21 @@ class PocketRuntimeService:
             },
             "pocket_git_branches": lambda a: self.git_branches(a["workspace_id"]),
             "pocket_git_status": lambda a: self.git_status(a["workspace_id"]),
+            "pocket_git_stage": lambda a: self.git_stage(
+                a["workspace_id"], json.loads(a["selected_paths_json"]), staged=a.get("staged", True)
+            ),
+            "pocket_git_branch_create": lambda a: self.git_branch_create(
+                a["workspace_id"], a["name"], user_confirmed=a["user_confirmed"]
+            ),
+            "pocket_git_branch_switch": lambda a: self.git_branch_switch(
+                a["workspace_id"], a["name"], user_confirmed=a["user_confirmed"]
+            ),
+            "pocket_git_mark_resolved": lambda a: self.git_mark_resolved(
+                a["workspace_id"], a["relative_path"], user_confirmed=a["user_confirmed"]
+            ),
+            "pocket_git_abort": lambda a: self.git_abort(
+                a["workspace_id"], user_confirmed=a["user_confirmed"]
+            ),
             "pocket_git_diff": lambda a: {
                 "diff": self.git_diff(
                     a["workspace_id"], a.get("rev_a"), a.get("rev_b"), path=a.get("path")
@@ -5928,6 +6775,11 @@ class PocketRuntimeService:
             "pocket_task_fix": lambda a: self.generate_fix(
                 a["workspace_id"], a.get("task_id") or ""
             ),
+            "pocket_recovery_scan": lambda _a: self.recovery_scan(),
+            "pocket_recovery_resume": lambda a: self.recovery_resume(
+                a["task_id"], user_confirmed=a["user_confirmed"]
+            ),
+            "pocket_recovery_prune": lambda _a: self.recovery_prune(),
             "pocket_approve_patch": lambda a: self.approve_patch(
                 a["workspace_id"],
                 a["patch_id"],
