@@ -30,6 +30,14 @@ on:
       - 'experiments/**'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
+    inputs:
+      # Manual-only switch for the #3 build-intelligence proof job below.
+      # It never runs on push / pull_request.
+      run_build_intel_proof:
+        description: 'Run the #3 build-intelligence proof job (disposable copy, manual only)'
+        type: boolean
+        required: false
+        default: false
 
 defaults:
   run:
@@ -892,4 +900,85 @@ jobs:
         with:
           name: jumi-voice-debug-apk-lite
           path: platform/android-voice/app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+
+  build-intel-proof:
+    # #3 proof: MANUAL ONLY (workflow_dispatch + run_build_intel_proof=true).
+    # Never runs on push/pull_request and is not part of the Python test suite:
+    # Gradle runs on the real toolchain, inside a DISPOSABLE COPY of this
+    # checkout (never the checkout itself), through Jumi's own
+    # build_intel.run_task path (PocketRuntimeService.run_build_task with
+    # user_confirmed=True). The structured records (exit code, duration, steps,
+    # failure class, diagnostics, bounded log tail) are uploaded as artifacts.
+    name: Build intelligence proof (manual, disposable copy)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_build_intel_proof == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
+
+      - name: Install SDK packages
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmake;3.22.1" \
+            "ndk;27.0.12077973" 2>&1 | tee /tmp/proof-sdk.log
+
+      - name: Prepare disposable copy (fetch build inputs there, not in the checkout)
+        run: |
+          set -euo pipefail
+          PROOF="$RUNNER_TEMP/jumi-proof"
+          rm -rf "$PROOF"
+          mkdir -p "$PROOF/repo"
+          git archive HEAD | tar -x -C "$PROOF/repo"
+          chmod +x "$PROOF/repo/platform/android-voice/scripts/fetch_deps.sh"
+          (cd "$PROOF/repo/platform/android-voice" && ./scripts/fetch_deps.sh 2>&1 | tee /tmp/proof-fetch.log)
+
+      - name: Run proof through build_intel.run_task
+        run: |
+          set -euo pipefail
+          PROOF="$RUNNER_TEMP/jumi-proof"
+          python3 scripts/build_intel_proof.py \
+            --repo-root "$PROOF/repo" \
+            --state-dir "$PROOF/state" \
+            --out "$PROOF/records" 2>&1 | tee /tmp/proof-run.log
+
+      - name: Verify checkout stayed clean, then discard the copies
+        if: always()
+        run: |
+          set -euo pipefail
+          git status --porcelain | tee /tmp/proof-git-status.txt
+          test ! -s /tmp/proof-git-status.txt
+          rm -rf "$RUNNER_TEMP/jumi-proof/state" "$RUNNER_TEMP/jumi-proof/repo"
+
+      - name: Upload proof records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-intel-proof-records
+          path: |
+            ${{ runner.temp }}/jumi-proof/records/*.json
+            /tmp/proof-run.log
+            /tmp/proof-sdk.log
+            /tmp/proof-fetch.log
+            /tmp/proof-git-status.txt
+          if-no-files-found: warn
           retention-days: 30
