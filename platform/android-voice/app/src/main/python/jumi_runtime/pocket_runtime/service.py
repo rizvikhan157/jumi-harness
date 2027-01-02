@@ -25,6 +25,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .classifier import RepoCategory, SupportLevel
+from .build_intel import describe_project as build_intel_describe, run_task as build_intel_run
 from .code_search import search_code as search_workspace_code
 from .code_graph import call_references, definitions as graph_definitions, traverse as traverse_graph
 from .diagnostics import failure_context as diagnostic_failure_context
@@ -309,6 +310,7 @@ class PocketRuntimeService:
         self.notifications = NotificationStore(self.root / "_state" / "notifications")
         self.undo = UndoStore(self.root / "_state" / "undo")
         self._test_state_root = self.root / "_state" / "testruns"
+        self._build_state_root = self.root / "_state" / "builds"
         self._git_lock = threading.RLock()
         self._commit_previews: dict[str, dict[str, Any]] = {}
         self._push_previews: dict[str, dict[str, Any]] = {}
@@ -2436,6 +2438,20 @@ class PocketRuntimeService:
         )
         if context is not None:
             context["undo_id"] = str(undo_entry["undo_id"])
+        # Directories this set will create (parents first). A rollback removes
+        # exactly these when they are empty again, so a failed atomic apply
+        # leaves no orphan files and no orphan folders behind.
+        created_dirs: list[Path] = []
+        workspace_root = assessment.workspace_path.resolve()
+        for item in staged:
+            missing: list[Path] = []
+            cursor = item["path"].parent
+            while cursor != workspace_root and cursor.is_relative_to(workspace_root) and not cursor.exists():
+                missing.append(cursor)
+                cursor = cursor.parent
+            for directory in reversed(missing):
+                if directory not in created_dirs:
+                    created_dirs.append(directory)
         # Stage every temp file before touching any real file.
         try:
             for item in staged:
@@ -2471,6 +2487,11 @@ class PocketRuntimeService:
         except BaseException as exc:
             self._drop_staged(staged)
             rolled_back = self._rollback_edits(staged)
+            for directory in reversed(created_dirs):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
             try:
                 self.undo.mark(workspace_id, str(undo_entry["undo_id"]), "aborted")
             except (OSError, ValueError, KeyError):
@@ -3841,8 +3862,14 @@ class PocketRuntimeService:
         patch["status"] = "stale"
         self.patches.save(str(patch_id), patch)
 
-    def _stale_preview(self, patch_id: str, patch: dict[str, Any], reason: str) -> None:
+    def _stale_preview(
+        self, patch_id: str, patch: dict[str, Any], reason: str, *, files: list[str] | None = None
+    ) -> None:
         """Mark a preview stale and stop its task honestly (final + notice, once)."""
+        patch["stale_reason"] = reason
+        conflict = [str(f) for f in (files or []) if f][:MAX_PROPOSED_FILES]
+        if conflict:
+            patch["stale_files"] = conflict
         self._mark_stale(str(patch_id), patch)
         self._fail_task_preview(patch, reason)
 
@@ -3980,17 +4007,26 @@ class PocketRuntimeService:
                 else:
                     raise ValueError("invalid_edit_operation")
             except (OSError, ValueError, KeyError):
-                self._stale_preview(patch_id, patch, "edit_conflict_file_changed_since_preview")
-                raise RuntimeError("edit_conflict_file_changed_since_preview")
+                self._stale_preview(
+                    patch_id, patch, "edit_conflict_file_changed_since_preview", files=[rel]
+                )
+                raise RuntimeError(f"edit_conflict_file_changed_since_preview:{rel}")
             if old_sha != f.get("old_sha256") or new_sha != f.get("new_sha256"):
-                self._stale_preview(patch_id, patch, "edit_conflict_file_changed_since_preview")
-                raise RuntimeError("edit_conflict_file_changed_since_preview")
+                self._stale_preview(
+                    patch_id, patch, "edit_conflict_file_changed_since_preview", files=[rel]
+                )
+                raise RuntimeError(f"edit_conflict_file_changed_since_preview:{rel}")
             expected_edits.append(
                 {"relative_path": rel, "replacement": replacement, "expected_sha256": old_sha,
                  "operation": operation}
             )
         if "diff_sha256" in patch and self._diff_digest(files) != patch.get("diff_sha256"):
-            self._stale_preview(patch_id, patch, "edit_conflict_diff_changed_since_preview")
+            self._stale_preview(
+                patch_id,
+                patch,
+                "edit_conflict_diff_changed_since_preview",
+                files=[str(f.get("relative_path") or "") for f in files],
+            )
             raise RuntimeError("edit_conflict_diff_changed_since_preview")
         undo_context: dict[str, Any] = {
             "source": "patch",
@@ -4015,7 +4051,10 @@ class PocketRuntimeService:
             )
         except RuntimeError as exc:
             if "edit_conflict" in str(exc):
-                self._stale_preview(patch_id, patch, str(exc))
+                reason, _, conflict_path = str(exc).partition(":")
+                self._stale_preview(
+                    patch_id, patch, reason, files=[conflict_path] if conflict_path else None
+                )
             raise
         assessment = self._require(workspace_id)
         index = self.indexes.load(workspace_id) or {}
@@ -4830,6 +4869,20 @@ class PocketRuntimeService:
             elif path.exists() or path.is_symlink():
                 raise RuntimeError(f"undo_postcondition_failed:{rel}")
 
+        # Removed files may have lived in folders the change created; prune
+        # those folders only when empty so undo restores the exact prior tree.
+        workspace_root = assessment.workspace_path.resolve()
+        for item in planned:
+            if item["restore"]:
+                continue
+            cursor = item["path"].parent
+            while cursor != workspace_root and cursor.is_relative_to(workspace_root):
+                try:
+                    cursor.rmdir()
+                except OSError:
+                    break
+                cursor = cursor.parent
+
         # Rescan + one reindex through the existing path.
         from .classifier import classify_repository
         from .security_report import scan_repository_security
@@ -5573,6 +5626,169 @@ class PocketRuntimeService:
         self._record_task_test(str(final.meta.get("task_id") or ""), reply)
         return {"job": self._job_dict(final), "test": reply}
 
+    # -- build intelligence (Android/Gradle + CI mirror) -----------------------
+
+    def _build_record_path(self, run_id: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{8,32}", str(run_id or "")):
+            raise ValueError("invalid_run_id")
+        return self._build_state_root / f"{run_id}.json"
+
+    def _save_build_record(self, record: dict[str, Any]) -> None:
+        self._build_state_root.mkdir(parents=True, exist_ok=True)
+        path = self._build_record_path(str(record.get("run_id") or ""))
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(scrub_obj(record), sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def get_build_run(self, workspace_id: str, run_id: str) -> dict[str, Any]:
+        self._require(workspace_id)
+        path = self._build_record_path(run_id)
+        if not path.is_file():
+            raise KeyError("unknown_build_run")
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("build_run_unreadable") from exc
+        if not isinstance(record, dict) or record.get("workspace_id") != workspace_id:
+            raise PermissionError("build_run_workspace_mismatch")
+        return record
+
+    def detect_build(
+        self, workspace_id: str, *, env: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        """Read-only project shape, mirrored CI tasks and per-task toolchain status."""
+        assessment = self._require(workspace_id)
+        described = build_intel_describe(assessment.workspace_path, env=env)
+        described["workspace_id"] = workspace_id
+        return described
+
+    def _build_index_paths(self, workspace_id: str) -> set[str]:
+        index = self.indexes.load(workspace_id)
+        if index is None:
+            assessment = self._require(workspace_id)
+            index = self._reindex_workspace(workspace_id, assessment.workspace_path)
+        return set(index.get("paths") or [])
+
+    @staticmethod
+    def _build_aggregate(
+        workspace_id: str,
+        results: list[dict[str, Any]],
+        *,
+        retry_of: str = "",
+    ) -> dict[str, Any]:
+        statuses = [str(r.get("status") or "") for r in results]
+        if results and all(s == "passed" for s in statuses):
+            status = "passed"
+        elif results and all(s == "not_run" for s in statuses):
+            status = "not_run"
+        elif "passed" in statuses and any(s != "passed" for s in statuses):
+            status = "partial"
+        elif results and all(s == "timed_out" for s in statuses):
+            status = "timed_out"
+        else:
+            status = "failed"
+        record = {
+            "run_id": new_hex_id(),
+            "workspace_id": workspace_id,
+            "created_ts": now_ts(),
+            "status": status,
+            "ok": status == "passed",
+            "tasks": [str(r.get("task") or "") for r in results],
+            "task_count": len(results),
+            "failed_tasks": [
+                str(r.get("task") or "") for r in results if r.get("retryable")
+            ],
+            "results": results,
+        }
+        if retry_of:
+            record["retry_of"] = retry_of
+        return record
+
+    def run_build_task(
+        self,
+        workspace_id: str,
+        task_name: str,
+        *,
+        timeout_seconds: int | None = None,
+        user_confirmed: bool = False,
+        executor: Callable[..., dict[str, Any]] | None = None,
+        env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Run one planned build/test task with an explicit approval and timeout cap."""
+        if not user_confirmed:
+            raise PermissionError("explicit_build_approval_required")
+        assessment = self._require_for_job(workspace_id)
+        described = self.detect_build(workspace_id, env=env)
+        task = next((t for t in described["tasks"] if t.get("task") == task_name), None)
+        if task is None:
+            raise KeyError("unknown_build_task")
+        index_paths = self._build_index_paths(workspace_id)
+        result = build_intel_run(
+            assessment.workspace_path,
+            task,
+            timeout_seconds=timeout_seconds,
+            executor=executor,
+            env=env,
+            index_paths=index_paths,
+        )
+        record = self._build_aggregate(workspace_id, [result])
+        self._save_build_record(record)
+        return record
+
+    def retry_failed_build(
+        self,
+        workspace_id: str,
+        run_id: str,
+        *,
+        timeout_seconds: int | None = None,
+        user_confirmed: bool = False,
+        executor: Callable[..., dict[str, Any]] | None = None,
+        env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Targeted rerun: only the tasks that failed or timed out in ``run_id``."""
+        if not user_confirmed:
+            raise PermissionError("explicit_build_approval_required")
+        assessment = self._require_for_job(workspace_id)
+        previous = self.get_build_run(workspace_id, run_id)
+        failed = [str(t) for t in (previous.get("failed_tasks") or []) if t]
+        if not failed:
+            raise RuntimeError("no_failed_tasks_to_retry")
+        described = self.detect_build(workspace_id, env=env)
+        by_name = {str(t.get("task") or ""): t for t in described["tasks"]}
+        index_paths = self._build_index_paths(workspace_id)
+        results: list[dict[str, Any]] = []
+        for name in failed:
+            task = by_name.get(name)
+            if task is None:
+                results.append(
+                    {
+                        "task": name,
+                        "status": "not_run",
+                        "failure_class": "task_not_planned",
+                        "reason": "task_not_planned",
+                        "retryable": False,
+                        "exit_code": None,
+                        "duration_seconds": 0.0,
+                        "timed_out": False,
+                        "diagnostics": [],
+                        "log_tail": "",
+                    }
+                )
+                continue
+            results.append(
+                build_intel_run(
+                    assessment.workspace_path,
+                    task,
+                    timeout_seconds=timeout_seconds,
+                    executor=executor,
+                    env=env,
+                    index_paths=index_paths,
+                )
+            )
+        record = self._build_aggregate(workspace_id, results, retry_of=str(run_id))
+        self._save_build_record(record)
+        return record
+
     def report_task(self, workspace_id: str, task_id: str = "") -> dict[str, Any]:
         self._require_for_job(workspace_id)
         try:
@@ -5724,6 +5940,18 @@ class PocketRuntimeService:
             ),
             "pocket_test_control": lambda a: self.test_control(
                 a["workspace_id"], a["action"], job_id=a.get("job_id")
+            ),
+            "pocket_detect_build": lambda a: self.detect_build(a["workspace_id"]),
+            "pocket_run_build": lambda a: self.run_build_task(
+                a["workspace_id"],
+                a["task"],
+                timeout_seconds=a.get("timeout_seconds"),
+                user_confirmed=a["user_confirmed"],
+            ),
+            "pocket_retry_build": lambda a: self.retry_failed_build(
+                a["workspace_id"],
+                a["run_id"],
+                user_confirmed=a["user_confirmed"],
             ),
             "pocket_task_status": lambda a: self.report_task(
                 a["workspace_id"], a.get("task_id") or ""

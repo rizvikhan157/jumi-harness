@@ -91,7 +91,7 @@ def _blocked(reason: str, toolchain: str = "") -> TestPlan:
 
 
 def _safe_rel_path(path: str) -> bool:
-    if not path or "\\" in path or path.startswith("/") or not _SAFE_RE.fullmatch(path):
+    if not path or "\\" in path or path.startswith("/") or not _SAFE_REL.fullmatch(path):
         return False
     return all(part not in ("", ".", "..") for part in path.split("/"))
 

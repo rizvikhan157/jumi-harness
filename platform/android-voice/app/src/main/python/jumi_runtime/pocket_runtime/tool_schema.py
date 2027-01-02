@@ -116,6 +116,18 @@ TOOL_SPECS: dict[str, dict[str, ArgSpec]] = {
     },
     "pocket_test_control": {"workspace_id": _ID, "action": _ACTION, "job_id": _JOB_ID},
     "pocket_task_status": {"workspace_id": _ID, "task_id": _TASK_ID},
+    "pocket_detect_build": {"workspace_id": _ID},
+    "pocket_run_build": {
+        "workspace_id": _ID,
+        "task": ArgSpec("string", min_len=1, max_len=80, pattern=r"^[a-z0-9_]+$"),
+        "timeout_seconds": ArgSpec("integer", required=False, minimum=1, maximum=1800),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
+    "pocket_retry_build": {
+        "workspace_id": _ID,
+        "run_id": ArgSpec("string", min_len=8, max_len=32, pattern=_HEX_SUFFIX),
+        "user_confirmed": ArgSpec("boolean", required=True),
+    },
 }
 
 _EDIT_REPLACEMENT = ArgSpec("string", min_len=0, max_len=256 * 1024)
