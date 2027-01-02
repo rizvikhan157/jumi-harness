@@ -63,3 +63,18 @@ def test_ambiguous_unimported_names_have_no_guessed_owner(tmp_path):
     assert len(definitions(index, "Widget")["candidates"]) == 2
     refs = [r for r in index["references"] if r["path"] == "caller.py" and r["name"] == "Widget"]
     assert refs and refs[0]["defined_in"] == ""
+
+
+def test_repository_cap_is_reported_and_search_can_continue(tmp_path, monkeypatch):
+    from jumi_runtime.pocket_runtime import index as index_module
+    from jumi_runtime.pocket_runtime.code_search import search_code
+
+    monkeypatch.setattr(index_module, "MAX_FILES", 3)
+    for i in range(6):
+        (tmp_path / f"file{i}.py").write_bytes(f"class Item{i}: pass\n".encode())
+    index = build_index(tmp_path)
+    assert index["truncated"] and index["file_count"] == 3
+    assert definitions(index, "Item5")["truncated"]
+    read = lambda rel: ((tmp_path / rel).read_text(encoding="utf-8"), "sha")
+    page = search_code(tmp_path, read, "Item5", limit=1)
+    assert page["matches"][0]["path"] == "file5.py"
